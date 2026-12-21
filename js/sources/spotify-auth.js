@@ -2,7 +2,8 @@
 const KEY = 'trimit.spotify.auth';
 const CLIENT = 'trimit.spotify.client';
 const PENDING = 'trimit.spotify.pending';
-const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state';
+const LIBRARY = ['user-top-read', 'user-read-recently-played', 'user-library-read']; // read-only, for Home
+const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state ' + LIBRARY.join(' ');
 export const REDIRECT = `${location.origin}/callback`;
 
 const read = () => JSON.parse(localStorage.getItem(KEY) ?? 'null');
@@ -11,6 +12,8 @@ const random = () => b64(crypto.getRandomValues(new Uint8Array(48)));
 
 export const clientId = () => localStorage.getItem(CLIENT) ?? '';
 export const loggedIn = () => !!read();
+// People who connected before Home existed haven't granted these yet.
+export const canReadLibrary = () => { const s = read()?.scope?.split(' ') ?? []; return LIBRARY.every((x) => s.includes(x)); };
 export const logout = () => localStorage.removeItem(KEY);
 
 export async function login(id) {
@@ -40,7 +43,7 @@ async function tokenRequest(body) {
     if (body.grant_type === 'refresh_token' && r.status === 400) logout();
     throw new Error(d.error_description ?? "Spotify login didn't work. Try again.");
   }
-  localStorage.setItem(KEY, JSON.stringify({ access: d.access_token, refresh: d.refresh_token ?? read()?.refresh, expires: Date.now() + d.expires_in * 1000 }));
+  localStorage.setItem(KEY, JSON.stringify({ access: d.access_token, refresh: d.refresh_token ?? read()?.refresh, scope: d.scope ?? read()?.scope, expires: Date.now() + d.expires_in * 1000 }));
   return d.access_token;
 }
 

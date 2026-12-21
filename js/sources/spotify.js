@@ -111,11 +111,24 @@ export class SpotifySource {
     if (link?.type === 'track') return { at: 0, songs: [toSong(await this.#api(`/tracks/${link.id}`))] };
     if (link?.type === 'album') {
       const album = await this.#api(`/albums/${link.id}`);
-      return { at: 0, list: true, songs: album.tracks.items.map((t) => toSong(t, album)) };
+      return { at: 0, list: true, name: album.name, songs: album.tracks.items.map((t) => toSong(t, album)) };
     }
     if (/^https?:|^spotify:/.test(text.trim())) throw new Error('Paste a Spotify song or album link, or type a name.');
     const r = await this.#api(`/search?${new URLSearchParams({ q: text.trim(), type: 'track', limit: 10 })}`);
     return { at: 0, list: true, songs: r.tracks.items.filter(Boolean).map((t) => toSong(t)) };
+  }
+
+  async avatar() { return (await this.#api('/me')).images?.at(-1)?.url; }
+
+  // Your music, for Home. One part failing doesn't hide the others.
+  async library() {
+    const get = (path, pick) => this.#api(path).then((r) => r.items.map(pick).filter((x) => x?.id), () => []);
+    const [top, recent, albums] = await Promise.all([
+      get('/me/top/tracks?limit=20&time_range=short_term', (t) => toSong(t)),
+      get('/me/player/recently-played?limit=40', (i) => toSong(i.track)),
+      get('/me/albums?limit=20', ({ album: a }) => ({ id: a.id, title: a.name, artist: a.artists.map((x) => x.name).join(', '), cover: a.images?.[0]?.url ?? '', url: `https://open.spotify.com/album/${a.id}` })),
+    ]);
+    return { top, recent: [...new Map(recent.map((s) => [s.id, s])).values()].slice(0, 20), albums };
   }
 
   activate() { if (this.#player && !this.#activated) { this.#activated = true; this.#player.activateElement?.(); } } // must run inside the click

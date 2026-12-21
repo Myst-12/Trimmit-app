@@ -106,18 +106,30 @@ class Section {
     this.store = new Store(name);
     this.cache = new Map(); // recent searches
     this.queue = new Queue();
-    this.view = { page: 'playlist', id: this.store.playlists[0].id };
+    this.view = { page: 'home', id: this.store.playlists[0].id };
+    this.chip = 'all';
+    this.opened = new Set(); // shelves showing everything
     this.failures = 0;
     this.off = new AbortController();
     document.title = `Trimit · ${name === 'spotify' ? 'Spotify' : 'YouTube'}`;
 
     root.innerHTML = `
       <div class="app" data-source="${name}">
-        <nav class="side" aria-label="Playlists">
-          <div class="brand"><strong>Trimit</strong><button class="switch" data-act="switch" title="Switch between Spotify and YouTube">${name === 'spotify' ? 'Spotify' : 'YouTube'} ${icon('swap')}</button></div>
-          <div class="head">Your playlists ${btn('new-list', 'plus', 'New playlist')}</div>
+        <header class="topbar">
+          <strong class="logo">Trimit</strong>
+          ${btn('nav-back', 'back', 'Go back')}${btn('nav-fwd', 'fwd', 'Go forward')}
+          <button class="round" data-act="home" aria-label="Home" title="Home">${icon('home')}</button>
+          <button class="round" data-act="add" aria-label="Find a song" title="Find a song">${icon('search')}</button>
+          <button class="round me" popovertarget="menu" aria-label="Account menu" title="Account">${icon('user')}</button>
+          <div id="menu" popover>
+            <button data-act="switch">${icon('swap')} Switch to ${name === 'spotify' ? 'YouTube' : 'Spotify'}</button>
+            ${name === 'spotify' ? `<button data-act="logout">${icon('logout')} Disconnect Spotify</button>` : ''}
+          </div>
+        </header>
+        <nav class="side" aria-label="Your playlists">
+          <div class="head">${name === 'spotify' ? `<button class="lib" data-act="wide" title="Expand or shrink your library">${icon('library')}<span>Your playlists</span></button>` : `<span class="lib">${icon('library')}<span>Your playlists</span></span>`}${btn('new-list', 'plus', 'New playlist')}</div>
           <div class="lists"></div>
-          ${name === 'youtube' ? '<div class="video"></div>' : `<button class="switch" data-act="logout" style="margin-top:8px">${icon('logout')} Disconnect Spotify</button>`}
+          ${name === 'youtube' ? '<div class="video"></div>' : ''}
         </nav>
         <main class="main"></main>
         <footer class="bar">
@@ -139,7 +151,7 @@ class Section {
     const on = (type, fn) => this.engine.addEventListener(type, fn);
     on('change', () => this.paint());
     on('tick', () => { if (this.engine.playing && Date.now() - (this.savedAt ?? 0) > 2000) { this.savedAt = Date.now(); this.saveUi(true); } });
-    on('started', () => { this.failures = 0; });
+    on('started', () => { this.failures = 0; if (this.engine.mode === 'queue') this.store.played(this.queue.playlistId, this.engine.item.id); });
     on('ended', () => this.step(true));
     on('fail', ({ detail }) => this.failed(detail));
     on('duration', ({ detail }) => this.learnDuration(detail));
@@ -157,7 +169,12 @@ class Section {
     $('.vol').value = this.store.settings.volume * 100;
     $('.fadein').value = this.store.settings.fade;
     this.source.connect().catch((e) => this === app && toast(e.message));
+    this.hist = [this.view];
+    this.at = 0;
     this.restore();
+    this.hist = [this.view];
+    $('.app').classList.toggle('wide', name === 'youtube' || !!this.store.settings.wide);
+    if (name === 'spotify') this.loadAccount();
     addEventListener('pagehide', () => this.saveUi(true), { signal });
     this.render();
     const frame = () => {
@@ -189,7 +206,7 @@ class Section {
       this.engine.show(item, clamp(now.pos, item.start, item.end - 0.2));
     }
     if (!view || !this.store.playlist(view.id)) return;
-    if (view.page !== 'trim') this.view = { page: view.page, id: view.id };
+    if (view.page !== 'trim') this.view = { page: view.page, id: view.id, album: view.album };
     else if (view.song && this.store.playlist(view.listId)) {
       this.view = { ...view, clip: this.store.playlist(view.listId).clips.find((c) => c.id === view.clipId) ?? null };
     }
@@ -211,19 +228,44 @@ class Section {
 
   render() {
     this.renderLists();
-    ({ playlist: () => this.renderPlaylist(), add: () => this.renderAdd(), trim: () => this.renderTrim() })[this.view.page]();
+    ({ home: () => this.renderHome(), playlist: () => this.renderPlaylist(), add: () => this.renderAdd(), trim: () => this.renderTrim() })[this.view.page]();
     this.paint();
   }
 
-  go(view) {
+  go(view, { replace = false } = {}) {
+    if (replace) this.hist[this.at] = view;
+    else { this.hist.splice(++this.at, Infinity, view); }
+    this.enter(view);
+  }
+
+  enter(view) {
+    if (this.view.page === 'trim' && view.page !== 'trim') this.closeTrim();
+    else if (this.view.page !== 'trim' && view.page === 'trim') {
+      this.resumeItem = this.engine.mode === 'queue' && this.engine.item ? { item: this.engine.item, pos: this.engine.pos } : null;
+      this.engine.pause();
+    }
     this.view = view;
     this.render();
     $('.main').scrollTop = 0;
   }
 
+  // Nearest page in that direction whose playlist still exists.
+  near(dir) {
+    let i = this.at + dir;
+    while (this.hist[i] && !this.store.playlist(this.hist[i].id)) i += dir;
+    return this.hist[i] ? i : -1;
+  }
+
+  travel(dir) {
+    const i = this.near(dir);
+    if (i < 0) return dir < 0 && this.view.page !== 'home' && this.go({ page: 'home', id: this.view.id }, { replace: true });
+    this.at = i;
+    this.enter(this.hist[i]);
+  }
+
   renderLists() {
     $('.lists').innerHTML = this.store.playlists.map((p) => `
-      <button class="list${p.id === this.view.id ? ' sel' : ''}" data-act="open-list" data-id="${p.id}">${cover(p.clips[0]?.song.cover)}
+      <button class="list${p.id === this.view.id && this.view.page === 'playlist' ? ' sel' : ''}" data-act="open-list" data-id="${p.id}" title="${esc(p.name)}">${art(p)}
         <span class="cut"><span class="name cut">${esc(p.name)}</span><span class="sub dim">${count(p)}</span></span></button>`).join('');
   }
 
@@ -231,7 +273,7 @@ class Section {
     const p = this.list;
     const total = p.clips.reduce((n, c) => n + c.end - c.start, 0);
     $('.main').innerHTML = `
-      <header class="hero">${cover(p.clips[0]?.song.cover)}<div>Playlist<h1>${esc(p.name)}</h1><p>${count(p)}${total ? `, ${fmt(total)}` : ''}</p></div></header>
+      <header class="hero">${art(p)}<div>Playlist<h1>${esc(p.name)}</h1><p>${count(p)}${total ? `, ${fmt(total)}` : ''}</p></div></header>
       <div class="body">
         <div class="tools">
           <button class="playbig" data-act="play-list" aria-label="Play playlist" ${p.clips.length ? '' : 'disabled'}>${icon('play')}</button>
@@ -243,7 +285,80 @@ class Section {
           <ol class="clips">${p.clips.map((c, i) => this.rowHtml(c, i)).join('')}</ol>`
       : `<div class="empty"><h2>No parts yet</h2><p class="dim">Pick a song, mark the bit you love, and it lands here.</p><button class="btn accent" data-act="add">Add your first part</button></div>`}
       </div>`;
-    tintFrom(p.clips[0]?.song.cover).then((c) => root.querySelector('.main')?.style.setProperty('--tint', c));
+    this.tint(p.clips[0]?.song.cover);
+  }
+
+  tint(src) {
+    const view = this.view;
+    tintFrom(src).then((c) => { if (this === app && this.view === view) $('.main').style.setProperty('--tint', c); });
+  }
+
+  /* ----- home ----- */
+
+  renderHome() {
+    const { playlists } = this.store, { chip } = this, sp = this.name === 'spotify';
+    const recent = this.store.recentParts();
+    const all = playlists.flatMap((p) => p.clips.map((clip) => ({ p, clip })));
+    const songs = [...new Map(all.map(({ clip }) => [clip.song.id, clip.song])).values()].reverse();
+    const show = (...chips) => chips.includes(chip);
+    const chips = [['all', 'All'], ['lists', 'Playlists'], ['parts', 'Parts'], ...(sp ? [['spotify', 'From Spotify']] : [])];
+
+    const lists = playlists.map((p) => this.tile({ live: `list:${p.id}`, open: `data-act="open-list" data-id="${p.id}"`, play: p.clips.length ? `data-act="play-id" data-id="${p.id}"` : '', art: art(p), name: p.name }));
+    const partTiles = recent.map(({ p, clip }) => this.tile({ live: `clip:${clip.id}`, open: `data-act="play-part" data-list="${p.id}" data-id="${clip.id}"`, play: `data-act="play-part" data-list="${p.id}" data-id="${clip.id}"`, art: cover(clip.song.cover), name: clip.song.title }));
+    const tiles = [...lists.slice(0, Math.max(4, 8 - partTiles.length)), ...partTiles].slice(0, 8);
+
+    const part = ({ p, clip }) => this.card({ live: `clip:${clip.id}`, act: `data-act="play-part" data-list="${p.id}" data-id="${clip.id}"`, art: cover(clip.song.cover), name: clip.song.title, sub: `${fmt(clip.start)} – ${fmt(clip.end)}`, ic: 'play' });
+    const song = (s, i, from) => this.card({ act: `data-act="cut" data-from="${from}" data-i="${i}"`, art: cover(s.cover), name: s.title, sub: s.artist, ic: 'cut' });
+    this.shelfSongs = { mine: songs, top: this.account?.top ?? [], recent: this.account?.recent ?? [] };
+
+    const h = [];
+    if (show('all')) h.push(`<div class="tiles">${tiles.join('')}</div>`);
+    if (show('lists')) h.push(`<div class="grid">${playlists.map((p) => this.card({ live: `list:${p.id}`, act: `data-act="open-list" data-id="${p.id}"`, art: art(p), name: p.name, sub: count(p) })).join('')}
+      ${this.card({ act: 'data-act="new-list"', art: `<span class="cover blank">${icon('plus')}</span>`, name: 'New playlist', sub: 'Start fresh' })}</div>`);
+    if (!all.length && show('all', 'parts')) {
+      h.push(`<div class="empty first"><h2>Trim your first song</h2><p class="dim">${sp ? 'Search for a song' : 'Paste a YouTube link'}, keep the bit you love, and it shows up here.</p><button class="btn accent" data-act="add">${icon(this.text.icon)} Find a song</button></div>`);
+    }
+    if (show('all', 'parts')) h.push(this.shelf('again', chip === 'parts' ? 'Your parts' : 'Newest parts', [...all].reverse().map(part)));
+    if (sp && show('all', 'spotify')) {
+      const a = this.account;
+      if (a === 'ask') h.push(`<div class="ask"><div><h2>See your Spotify music here</h2><p class="dim">Your top songs, recent plays and albums, ready to trim. Trimit only reads them.</p></div><button class="btn" data-act="allow">Allow</button></div>`);
+      else if (!a) h.push(`<section class="shelf"><h2>Your top songs</h2><div class="cards">${'<div class="card ghosted"><span class="cover"></span></div>'.repeat(6)}</div></section>`);
+      else {
+        h.push(this.shelf('top', 'Your top songs', a.top.map((s, i) => song(s, i, 'top'))));
+        h.push(this.shelf('recent', 'Recently played on Spotify', a.recent.map((s, i) => song(s, i, 'recent'))));
+        h.push(this.shelf('albums', 'Your albums', a.albums.map((b, i) => this.card({ act: `data-act="album" data-i="${i}"`, art: cover(b.cover), name: b.title, sub: b.artist }))));
+        if (chip === 'spotify' && !a.top.length && !a.recent.length && !a.albums.length) h.push('<p class="dim">Nothing came back from Spotify. Play or save some music there, then reload.</p>');
+      }
+    }
+    if (show('all', 'parts')) h.push(this.shelf('mine', 'Trim another part', songs.map((s, i) => song(s, i, 'mine'))));
+    setHtml($('.main'), `<div class="home"><h1 class="vh">Home</h1><div class="chips">${chips.map(([id, label]) => `<button data-act="chip" data-id="${id}" aria-pressed="${id === chip}">${label}</button>`).join('')}</div>${h.join('')}</div>`, true);
+    root.querySelectorAll('.shelf').forEach((el) => {
+      const row = el.querySelector('.cards'), more = el.querySelector('.more');
+      if (more) more.hidden = !row.classList.contains('all') && row.scrollWidth <= row.clientWidth + 4;
+    });
+    this.tint((this.engine.item ?? recent[0]?.clip ?? all.at(-1)?.clip)?.song.cover);
+  }
+
+  tile({ live, open, play, art: img, name }) {
+    return `<div class="tile" data-live="${live}"><button class="open" ${open}>${img}<b>${esc(name)}</b></button>${play ? `<button class="fab" ${play} aria-label="Play ${esc(name)}">${icon('play')}</button>` : ''}</div>`;
+  }
+
+  card({ live = '', act, art: img, name, sub, ic }) {
+    return `<button class="card" ${act} ${live && `data-live="${live}"`}><span class="pic">${img}${ic ? `<span class="fab" data-ic="${ic}">${icon(ic)}</span>` : ''}</span><b class="cut">${esc(name)}</b><span class="dim cut">${esc(sub)}</span></button>`;
+  }
+
+  shelf(id, title, cards) {
+    if (!cards.length) return '';
+    const all = this.opened.has(id);
+    return `<section class="shelf"><header><h2>${title}</h2><button class="more" data-act="more" data-id="${id}">${all ? 'Show less' : 'Show all'}</button></header><div class="cards${all ? ' all' : ''}">${cards.join('')}</div></section>`;
+  }
+
+  async loadAccount() {
+    this.account = auth.canReadLibrary() ? null : 'ask';
+    this.source.avatar().then((src) => { if (src && this === app) $('.me').innerHTML = `<img src="${esc(src)}" alt="">`; }, () => {});
+    if (this.account === 'ask') return;
+    this.account = await this.source.library();
+    if (this === app && this.view.page === 'home') { const { scrollTop } = $('.main'); this.renderHome(); this.paint(); $('.main').scrollTop = scrollTop; }
   }
 
   rowHtml(c, i) {
@@ -261,13 +376,14 @@ class Section {
 
   renderAdd() {
     $('.main').innerHTML = `
-      <div class="page"><div class="top">${btn('back', 'back', 'Back')}<h1>Add a part</h1></div>
+      <div class="page"><div class="top"><h1>Find a song</h1></div>
         <form class="find" data-form="find" role="search">${icon(this.text.icon)}<label class="vh" for="q">${this.text.find}</label>
-          <input class="field" id="q" placeholder="${this.text.find}" autocomplete="off" spellcheck="false" value="${esc(this.q)}"><span class="spin"></span></form>
+          <input class="field" id="q" placeholder="${this.text.find}" autocomplete="off" spellcheck="false" value="${this.view.album ? '' : esc(this.q)}"><span class="spin"></span></form>
         <p class="note" role="status">${this.text.hint}</p><ul class="found"></ul></div>`;
     $('#q').focus();
     $('#q').select();
-    if (this.q && this.name === 'spotify' && !parseSpotify(this.q)) this.find(this.q);
+    if (this.view.album) this.find(this.view.album);
+    else if (this.q && this.name === 'spotify' && !parseSpotify(this.q)) this.find(this.q);
   }
 
   renderTrim() {
@@ -278,7 +394,7 @@ class Section {
         <input class="num" id="t-${h}" name="${h}" inputmode="decimal" autocomplete="off">
         <button type="button" class="icon" data-act="nudge" data-h="${h}" data-d="0.5" aria-label="${label} half a second later" title="0.5s later">${icon('plus')}</button></div></div>`;
     $('.main').innerHTML = `
-      <div class="page"><div class="top">${btn('back', 'back', 'Back')}<h1>${clip ? 'Edit part' : 'Pick your part'}</h1></div>
+      <div class="page"><div class="top"><h1>${clip ? 'Edit part' : 'Pick your part'}</h1></div>
         <div class="trimhead">${cover(song.cover)}<div><h2>${esc(song.title)}</h2><p class="dim">${esc(song.artist)}</p></div></div>
         <form class="editor" data-form="save">
           <div class="ruler num"></div>
@@ -331,6 +447,17 @@ class Section {
     root.querySelectorAll('.row-clip').forEach((el) => el.classList.toggle('live', el.dataset.id === this.liveId));
     const livePlaylist = this.engine.mode === 'queue' && item ? this.queue.playlistId : null;
     root.querySelectorAll('.list').forEach((el) => el.classList.toggle('live', el.dataset.id === livePlaylist));
+    root.querySelectorAll('[data-live]').forEach((el) => {
+      const [kind, id] = el.dataset.live.split(':');
+      const live = !!item && id === (kind === 'list' ? livePlaylist : this.liveId);
+      el.classList.toggle('live', live);
+      const fab = el.querySelector('.fab');
+      if (fab) setHtml(fab, icon(live && playing ? 'pause' : 'play'));
+    });
+    $('[data-act=home]').classList.toggle('here', this.view.page === 'home');
+    $('.topbar [data-act=add]').classList.toggle('here', this.view.page === 'add');
+    $('[data-act=nav-back]').disabled = this.near(-1) < 0 && this.view.page === 'home';
+    $('[data-act=nav-fwd]').disabled = this.near(1) < 0;
     const big = $('[data-act=play-list]');
     if (big) {
       const on = playing && livePlaylist === this.view.id;
@@ -404,6 +531,12 @@ class Section {
     this.playId(id);
   }
 
+  playList(id) {
+    const { clips } = this.store.playlist(id), { engine } = this;
+    if (engine.item && engine.mode === 'queue' && this.queue.playlistId === id) engine.toggle();
+    else if (clips.length) this.playClip(id, this.store.settings.shuffle ? clips[Math.floor(Math.random() * clips.length)].id : undefined);
+  }
+
   playId(id) {
     const clip = this.store.playlist(this.queue.playlistId)?.clips.find((c) => c.id === id);
     if (clip) this.engine.play(clip);
@@ -444,8 +577,6 @@ class Section {
   }
 
   openTrim(song, { clip = null, at = 0, listId = this.view.id } = {}) {
-    this.resumeItem = this.engine.mode === 'queue' && this.engine.item ? { item: this.engine.item, pos: this.engine.pos } : this.resumeItem;
-    this.engine.pause();
     const start = clip?.start ?? at;
     const end = clip?.end ?? (song.duration ? Math.min(start + 30, song.duration) : start + 30);
     this.go({ page: 'trim', id: listId, listId, song: { ...song }, clip, start, end });
@@ -510,7 +641,7 @@ class Section {
     this.store.playlists.splice(i, 1);
     if (!this.store.playlists.length) this.store.addPlaylist('My best parts');
     this.store.save();
-    this.go({ page: 'playlist', id: this.store.playlists[Math.max(0, i - 1)].id });
+    this.go({ page: 'playlist', id: this.store.playlists[Math.max(0, i - 1)].id }, { replace: true });
     toast(`Deleted ${p.name}`, { label: 'Undo', run: () => {
       this.store.playlists.splice(i, 0, p);
       this.store.save();
@@ -560,15 +691,24 @@ class Section {
         store.settings.repeat = { off: 'all', all: 'one', one: 'off' }[store.settings.repeat];
         store.save(); this.paint();
       },
-      'open-list': () => { this.closeTrim(); this.go({ page: 'playlist', id: el.dataset.id }); },
-      'new-list': () => this.askName('New playlist', `Playlist ${store.playlists.length + 1}`, (n) => { this.closeTrim(); this.go({ page: 'playlist', id: store.addPlaylist(n).id }); }),
+      'open-list': () => { this.go({ page: 'playlist', id: el.dataset.id }); },
+      'new-list': () => this.askName('New playlist', `Playlist ${store.playlists.length + 1}`, (n) => { this.go({ page: 'playlist', id: store.addPlaylist(n).id }); }),
       rename: () => this.askName('Rename playlist', this.list.name, (n) => { this.list.name = n; store.save(); this.render(); }),
       'del-list': () => this.removeList(),
-      'play-list': () => (engine.item && engine.mode === 'queue' && this.queue.playlistId === view.id ? engine.toggle()
-        : this.playClip(view.id, store.settings.shuffle ? this.list.clips[Math.floor(Math.random() * this.list.clips.length)].id : undefined)),
+      'play-list': () => this.playList(view.id),
+      'play-id': () => this.playList(el.dataset.id),
+      'play-part': () => (el.dataset.id === this.liveId ? engine.toggle() : this.playClip(el.dataset.list, el.dataset.id)),
+      home: () => (view.page === 'home' ? $('.main').scrollTo({ top: 0, behavior: 'smooth' }) : this.go({ page: 'home', id: view.id })),
+      'nav-back': () => this.travel(-1),
+      'nav-fwd': () => this.travel(1),
+      wide: () => { store.settings.wide = $('.app').classList.toggle('wide'); store.save(); if (view.page === 'home') this.render(); },
+      chip: () => { this.chip = el.dataset.id; this.render(); },
+      more: () => { const s = this.opened; if (!s.delete(el.dataset.id)) s.add(el.dataset.id); const { scrollTop } = $('.main'); this.render(); $('.main').scrollTop = scrollTop; },
+      cut: () => this.openTrim(this.shelfSongs[el.dataset.from][el.dataset.i]),
+      album: () => this.go({ page: 'add', id: view.id, album: this.account.albums[el.dataset.i].url }),
+      allow: () => auth.login(auth.clientId()),
       'play-clip': () => (id === this.liveId ? engine.toggle() : this.playClip(view.id, id)),
-      add: () => this.go({ page: 'add', id: view.id }),
-      back: () => { this.closeTrim(); this.go({ page: 'playlist', id: view.id }); },
+      add: () => (view.page === 'add' && !view.album ? $('#q').select() : this.go({ page: 'add', id: view.id })),
       edit: () => this.openTrim(clip.song, { clip }),
       dup: () => this.openTrim(clip.song, { at: Math.min(clip.end, Math.max(0, (clip.song.duration || Infinity) - 5)) }),
       del: () => this.removeClip(id),
@@ -623,7 +763,7 @@ class Section {
         this.q = '';
         return this.openTrim(found.songs[0], { at: found.at });
       }
-      say(found.songs.length ? this.text.hint : 'Nothing found. Try the artist and song name.');
+      say(found.songs.length ? (found.name ? `Songs on ${found.name}` : this.text.hint) : 'Nothing found. Try the artist and song name.');
       $('.found').innerHTML = found.songs.map((s, i) => `<li><button data-act="pick" data-i="${i}">${cover(s.cover)}<span class="cut"><b class="cut">${esc(s.title)}</b><span class="dim cut">${esc(s.artist)}</span></span><span class="dim num">${fmt(s.duration)}</span>${icon('plus')}</button></li>`).join('');
       $('.main').scrollTop = 0;
     } catch (error) {
@@ -660,8 +800,7 @@ class Section {
     if (v.clip && this.engine.mode === 'queue' && this.engine.item?.id === v.clip.id) {
       this.engine.show(this.store.playlist(listId).clips.find((c) => c.id === v.clip.id));
     }
-    this.closeTrim();
-    this.go({ page: 'playlist', id: listId });
+    this.go({ page: 'playlist', id: listId }, { replace: true });
   }
 
   input(e) {
@@ -795,11 +934,16 @@ class Section {
 
 /* ---------- small helpers ---------- */
 
+// A playlist's picture: four covers once it has four different songs, like Spotify.
+function art(p) {
+  const srcs = [...new Set(p.clips.map((c) => c.song.cover).filter(Boolean))];
+  return srcs.length < 4 ? cover(srcs[0]) : `<span class="cover four">${srcs.slice(0, 4).map((s) => cover(s)).join('')}</span>`;
+}
 const count = (p) => `${p.clips.length} ${p.clips.length === 1 ? 'part' : 'parts'}`;
 // Touch the page only when something changed: no flicker, no lost clicks.
 function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 const drawn = new WeakMap();
-function setHtml(el, html) { if (drawn.get(el) !== html) { el.innerHTML = html; drawn.set(el, html); } }
+function setHtml(el, html, force = false) { if (force || drawn.get(el) !== html) { el.innerHTML = html; drawn.set(el, html); } }
 function fill(el) { el.style.setProperty('--v', `${((el.value - el.min) / (el.max - el.min)) * 100}%`); }
 
 // Average cover colour, darkened. Spotify allows reading its covers; YouTube doesn't, so those get a colour from the link.

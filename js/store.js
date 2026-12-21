@@ -9,12 +9,13 @@ export class Store {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(this.key)); } catch { /* unreadable: start fresh */ }
     this.playlists = saved?.playlists ?? [];
+    this.recent = saved?.recent ?? []; // newest first: { list, clip }
     this.settings = { ...DEFAULTS, ...saved?.settings };
     if (!this.playlists.length) this.addPlaylist('My best parts');
   }
 
   save() {
-    localStorage.setItem(this.key, JSON.stringify({ playlists: this.playlists, settings: this.settings }));
+    localStorage.setItem(this.key, JSON.stringify({ playlists: this.playlists, settings: this.settings, recent: this.recent }));
   }
 
   // Where you were: open page, half-finished trim, part in the player.
@@ -22,6 +23,18 @@ export class Store {
   saveUi(ui) { localStorage.setItem(`${this.key}.ui`, JSON.stringify(ui)); }
 
   playlist(id) { return this.playlists.find((p) => p.id === id); }
+
+  played(list, clip) {
+    this.recent = [{ list, clip }, ...this.recent.filter((r) => r.clip !== clip)].slice(0, 12);
+    this.save();
+  }
+
+  recentParts() {
+    return this.recent.map((r) => {
+      const p = this.playlist(r.list), clip = p?.clips.find((c) => c.id === r.clip);
+      return clip && { p, clip };
+    }).filter(Boolean);
+  }
 
   addPlaylist(name) {
     const p = { id: uid(), name, clips: [] };
