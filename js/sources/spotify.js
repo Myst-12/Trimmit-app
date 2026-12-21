@@ -3,12 +3,12 @@ import { sleep } from '../util.js';
 import { token } from './spotify-auth.js';
 
 export function parseSpotify(text) {
-  const m = text.trim().match(/(?:open\.spotify\.com\/(?:intl-[\w-]+\/)?|^spotify:)(track|album)[/:]([A-Za-z0-9]{22})/);
+  const m = text.trim().match(/(?:open\.spotify\.com\/(?:intl-[\w-]+\/)?|^spotify:)(track|album|playlist)[/:]([A-Za-z0-9]{22})/);
   return m && { type: m[1], id: m[2] };
 }
 
 const toSong = (t, album = t.album) => ({
-  id: t.id, title: t.name, artist: t.artists.map((a) => a.name).join(', '), duration: t.duration_ms / 1000,
+  id: t.id, title: t.name, artist: t.artists.map((a) => a.name).join(', '), lead: t.artists[0]?.name, duration: t.duration_ms / 1000,
   cover: album?.images?.[0]?.url ?? '', url: `https://open.spotify.com/track/${t.id}`,
 });
 
@@ -113,12 +113,63 @@ export class SpotifySource {
       const album = await this.#api(`/albums/${link.id}`);
       return { at: 0, list: true, name: album.name, songs: album.tracks.items.map((t) => toSong(t, album)) };
     }
+    if (link?.type === 'playlist') throw new Error('That\'s a playlist. Use Import in your library to bring it in.');
     if (/^https?:|^spotify:/.test(text.trim())) throw new Error('Paste a Spotify song or album link, or type a name.');
     const r = await this.#api(`/search?${new URLSearchParams({ q: text.trim(), type: 'track', limit: 10 })}`);
     return { at: 0, list: true, songs: r.tracks.items.filter(Boolean).map((t) => toSong(t)) };
   }
 
-  async avatar() { return (await this.#api('/me')).images?.at(-1)?.url; }
+  #me = null;
+  me() { return (this.#me ??= this.#api('/me').catch((e) => { this.#me = null; throw e; })); }
+  async avatar() { return (await this.me()).images?.at(-1)?.url; }
+
+  // Your playlists. Spotify only lets apps open ones you own or help edit.
+  async playlists() {
+    const me = await this.me(), all = [];
+    for (let offset = 0; offset < 500; offset += 50) {
+      const r = await this.#api(`/me/playlists?limit=50&offset=${offset}`);
+      all.push(...r.items.filter(Boolean));
+      if (!r.next) break;
+    }
+    return all.filter((p) => p.owner?.id === me.id || p.collaborative).map((p) => ({
+      title: p.name, count: (p.items ?? p.tracks)?.total ?? 0, cover: p.images?.[0]?.url ?? '', url: `https://open.spotify.com/playlist/${p.id}`,
+    }));
+  }
+
+  async importList(text, progress = () => {}) {
+    const link = parseSpotify(text);
+    if (link?.type === 'album') { const { name, songs } = await this.find(text); return { name, songs, skipped: 0 }; }
+    if (link?.type !== 'playlist') throw new Error('Paste a Spotify playlist or album link.');
+    const closed = "Spotify won't let apps open this playlist. Only ones you own work: in Spotify, add its songs to a playlist of yours, then import that.";
+    try {
+      const { name } = await this.#api(`/playlists/${link.id}`);
+      const rows = [];
+      for (let offset = 0; offset < 2000; offset += 100) {
+        const r = await this.#api(`/playlists/${link.id}/items?limit=100&offset=${offset}`);
+        rows.push(...r.items);
+        progress(rows.length, r.total);
+        if (!r.next) break;
+      }
+      const songs = rows.map((r) => r.item ?? r.track).filter((t) => t?.id && t.type !== 'episode' && !t.is_local).map((t) => toSong(t));
+      return { name, songs, skipped: rows.length - songs.length };
+    } catch (e) {
+      throw /refused|couldn't find/.test(e.message) ? new Error(closed) : e;
+    }
+  }
+
+  // Spotify closed its recommendations to new apps, so suggest from artists you already like.
+  async discover(artists, known) {
+    const year = new Date().getFullYear();
+    const wants = [
+      ...artists.slice(0, 3).map((a) => ({ id: `more:${a}`, title: `More from ${a}`, q: `artist:"${a.replaceAll('"', '')}"` })),
+      { id: 'fresh', title: `Out in ${year}`, q: `year:${year}` },
+    ];
+    const shelves = await Promise.all(wants.map(async ({ q, ...s }) => {
+      const r = await this.find(q).catch(() => ({ songs: [] }));
+      return { ...s, songs: r.songs.filter((x) => !known.has(x.id)) };
+    }));
+    return shelves.filter((s) => s.songs.length > 1);
+  }
 
   // Your music, for Home. One part failing doesn't hide the others.
   async library() {

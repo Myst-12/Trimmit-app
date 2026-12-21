@@ -3,7 +3,8 @@ const KEY = 'trimit.spotify.auth';
 const CLIENT = 'trimit.spotify.client';
 const PENDING = 'trimit.spotify.pending';
 const LIBRARY = ['user-top-read', 'user-read-recently-played', 'user-library-read']; // read-only, for Home
-const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state ' + LIBRARY.join(' ');
+const PLAYLISTS = ['playlist-read-private', 'playlist-read-collaborative']; // read-only, for Import
+const SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state ' + LIBRARY.join(' ') + ' ' + PLAYLISTS.join(' ');
 export const REDIRECT = `${location.origin}/callback`;
 
 const read = () => JSON.parse(localStorage.getItem(KEY) ?? 'null');
@@ -13,7 +14,9 @@ const random = () => b64(crypto.getRandomValues(new Uint8Array(48)));
 export const clientId = () => localStorage.getItem(CLIENT) ?? '';
 export const loggedIn = () => !!read();
 // People who connected before Home existed haven't granted these yet.
-export const canReadLibrary = () => { const s = read()?.scope?.split(' ') ?? []; return LIBRARY.every((x) => s.includes(x)); };
+const granted = (list) => { const s = read()?.scope?.split(' ') ?? []; return list.every((x) => s.includes(x)); };
+export const canReadLibrary = () => granted(LIBRARY);
+export const canReadPlaylists = () => granted(PLAYLISTS);
 export const logout = () => localStorage.removeItem(KEY);
 
 export async function login(id) {

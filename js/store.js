@@ -36,8 +36,8 @@ export class Store {
     }).filter(Boolean);
   }
 
-  addPlaylist(name) {
-    const p = { id: uid(), name, clips: [] };
+  addPlaylist(name, clips = []) {
+    const p = { id: uid(), name, clips };
     this.playlists.push(p);
     this.save();
     return p;

@@ -5,6 +5,7 @@ import { clamp, esc, fmt, parseTime, uid } from './util.js';
 import { icon } from './icons.js';
 import { SpotifySource, parseSpotify } from './sources/spotify.js';
 import { YouTubeSource, parseYouTube } from './sources/youtube.js';
+import { UNKNOWN, fromFile, fullClip, toFile } from './transfer.js';
 import * as auth from './sources/spotify-auth.js';
 
 const root = document.getElementById('root');
@@ -13,9 +14,16 @@ const cover = (src, alt = '') => (src ? `<img class="cover" src="${esc(src)}" al
 const btn = (act, ic, label, extra = '') => `<button class="icon" data-act="${act}" aria-label="${esc(label)}" title="${esc(label)}" ${extra}>${icon(ic)}</button>`;
 
 const TEXT = {
-  spotify: { find: 'What do you want to trim? Type a song, or paste a link', icon: 'search', hint: 'Results show up as you type. Album links work too.', open: 'Open in Spotify' },
-  youtube: { find: 'Paste a YouTube link', icon: 'link', hint: 'The song opens as soon as you paste it.', open: 'Open on YouTube' },
+  spotify: { find: 'What do you want to trim? Type a song, or paste a link', icon: 'search', hint: 'Results show up as you type. Album links work too.', list: 'Paste a Spotify playlist or album link', open: 'Open in Spotify' },
+  youtube: { find: 'Paste a YouTube link', icon: 'link', hint: 'The song opens as soon as you paste it.', list: 'Paste a YouTube playlist link', open: 'Open on YouTube' },
 };
+
+// Home's genre tiles: label, search words, colour.
+const MOODS = [
+  ['Soundtracks', 'epic movie soundtrack', '#8c4a16'], ['Bollywood', 'bollywood hits', '#b0255f'], ['Pop', 'pop hits', '#1c6fb8'], ['Hip-hop', 'hip hop hits', '#a5432a'],
+  ['Lo-fi', 'lofi beats', '#5a5aa8'], ['Workout', 'workout motivation', '#54651a'], ['Anime', 'anime opening', '#8b2fa8'], ['Rock', 'rock classics', '#a02222'],
+  ['Electronic', 'edm hits', '#0f7568'], ['Punjabi', 'punjabi hits', '#a35c0c'], ['Romance', 'love songs', '#96316b'], ['Classical', 'classical piano', '#46607a'],
+];
 
 let app = null; // the open section
 
@@ -127,7 +135,8 @@ class Section {
           </div>
         </header>
         <nav class="side" aria-label="Your playlists">
-          <div class="head">${name === 'spotify' ? `<button class="lib" data-act="wide" title="Expand or shrink your library">${icon('library')}<span>Your playlists</span></button>` : `<span class="lib">${icon('library')}<span>Your playlists</span></span>`}${btn('new-list', 'plus', 'New playlist')}</div>
+          <div class="head">${name === 'spotify' ? `<button class="lib" data-act="wide">${icon('library')}${icon('expand')}<span>Your playlists</span></button>` : `<span class="lib">${icon('library')}<span>Your playlists</span></span>`}
+            <div class="tray">${btn('import', 'import', 'Import a playlist')}${btn('new-list', 'plus', 'New playlist')}</div></div>
           <div class="lists"></div>
           ${name === 'youtube' ? '<div class="video"></div>' : ''}
         </nav>
@@ -173,8 +182,8 @@ class Section {
     this.at = 0;
     this.restore();
     this.hist = [this.view];
-    $('.app').classList.toggle('wide', name === 'youtube' || !!this.store.settings.wide);
-    if (name === 'spotify') this.loadAccount();
+    $('.app').classList.toggle('wide', name === 'youtube' || this.store.settings.wide !== false);
+    if (name === 'spotify') this.loadAccount(); else this.loadDiscover();
     addEventListener('pagehide', () => this.saveUi(true), { signal });
     this.render();
     const frame = () => {
@@ -228,7 +237,7 @@ class Section {
 
   render() {
     this.renderLists();
-    ({ home: () => this.renderHome(), playlist: () => this.renderPlaylist(), add: () => this.renderAdd(), trim: () => this.renderTrim() })[this.view.page]();
+    ({ home: () => this.renderHome(), playlist: () => this.renderPlaylist(), add: () => this.renderAdd(), import: () => this.renderImport(), trim: () => this.renderTrim() })[this.view.page]();
     this.paint();
   }
 
@@ -271,19 +280,19 @@ class Section {
 
   renderPlaylist() {
     const p = this.list;
-    const total = p.clips.reduce((n, c) => n + c.end - c.start, 0);
+    const total = p.clips.reduce((n, c) => n + (c.end < UNKNOWN ? c.end - c.start : 0), 0);
     $('.main').innerHTML = `
       <header class="hero">${art(p)}<div>Playlist<h1>${esc(p.name)}</h1><p>${count(p)}${total ? `, ${fmt(total)}` : ''}</p></div></header>
       <div class="body">
         <div class="tools">
           <button class="playbig" data-act="play-list" aria-label="Play playlist" ${p.clips.length ? '' : 'disabled'}>${icon('play')}</button>
-          ${btn('shuffle', 'shuffle', 'Shuffle')}${btn('rename', 'edit', 'Rename playlist')}${btn('del-list', 'trash', 'Delete playlist')}
+          ${btn('shuffle', 'shuffle', 'Shuffle')}${btn('rename', 'edit', 'Rename playlist')}${btn('export', 'export', 'Export playlist as a file', p.clips.length ? '' : 'disabled')}${btn('del-list', 'trash', 'Delete playlist')}
           <button class="btn" data-act="add">${icon('plus')} Add a part</button>
         </div>
         ${p.clips.length ? `
           <div class="cols"><span>#</span><span>Title</span><span>Part</span><span title="Length" style="display:grid;justify-items:end">${icon('clock')}</span><span></span></div>
           <ol class="clips">${p.clips.map((c, i) => this.rowHtml(c, i)).join('')}</ol>`
-      : `<div class="empty"><h2>No parts yet</h2><p class="dim">Pick a song, mark the bit you love, and it lands here.</p><button class="btn accent" data-act="add">Add your first part</button></div>`}
+      : `<div class="empty"><h2>No parts yet</h2><p class="dim">Pick a song, mark the bit you love, and it lands here.</p><div class="pair"><button class="btn accent" data-act="add">${icon('search')} Find a song</button><button class="btn soft" data-act="import">${icon('import')} Import a playlist</button></div></div>`}
       </div>`;
     this.tint(p.clips[0]?.song.cover);
   }
@@ -299,7 +308,9 @@ class Section {
     const { playlists } = this.store, { chip } = this, sp = this.name === 'spotify';
     const recent = this.store.recentParts();
     const all = playlists.flatMap((p) => p.clips.map((clip) => ({ p, clip })));
-    const songs = [...new Map(all.map(({ clip }) => [clip.song.id, clip.song])).values()].reverse();
+    const cuts = all.filter(({ clip }) => !clip.full).reverse(), cutIds = new Set(cuts.map(({ clip }) => clip.song.id));
+    const songs = [...new Map(cuts.map(({ clip }) => [clip.song.id, clip.song])).values()];
+    const waiting = [...new Map(all.filter(({ clip }) => clip.full && !cutIds.has(clip.song.id)).map(({ clip }) => [clip.song.id, clip.song])).values()];
     const show = (...chips) => chips.includes(chip);
     const chips = [['all', 'All'], ['lists', 'Playlists'], ['parts', 'Parts'], ...(sp ? [['spotify', 'From Spotify']] : [])];
 
@@ -307,22 +318,24 @@ class Section {
     const partTiles = recent.map(({ p, clip }) => this.tile({ live: `clip:${clip.id}`, open: `data-act="play-part" data-list="${p.id}" data-id="${clip.id}"`, play: `data-act="play-part" data-list="${p.id}" data-id="${clip.id}"`, art: cover(clip.song.cover), name: clip.song.title }));
     const tiles = [...lists.slice(0, Math.max(4, 8 - partTiles.length)), ...partTiles].slice(0, 8);
 
-    const part = ({ p, clip }) => this.card({ live: `clip:${clip.id}`, act: `data-act="play-part" data-list="${p.id}" data-id="${clip.id}"`, art: cover(clip.song.cover), name: clip.song.title, sub: `${fmt(clip.start)} – ${fmt(clip.end)}`, ic: 'play' });
+    const part = ({ p, clip }) => this.card({ live: `clip:${clip.id}`, act: `data-act="play-part" data-list="${p.id}" data-id="${clip.id}"`, art: cover(clip.song.cover), name: clip.song.title, sub: range(clip), ic: 'play' });
     const song = (s, i, from) => this.card({ act: `data-act="cut" data-from="${from}" data-i="${i}"`, art: cover(s.cover), name: s.title, sub: s.artist, ic: 'cut' });
-    this.shelfSongs = { mine: songs, top: this.account?.top ?? [], recent: this.account?.recent ?? [] };
+    this.shelfSongs = { mine: songs, waiting, top: this.account?.top ?? [], recent: this.account?.recent ?? [] };
 
     const h = [];
     if (show('all')) h.push(`<div class="tiles">${tiles.join('')}</div>`);
     if (show('lists')) h.push(`<div class="grid">${playlists.map((p) => this.card({ live: `list:${p.id}`, act: `data-act="open-list" data-id="${p.id}"`, art: art(p), name: p.name, sub: count(p) })).join('')}
-      ${this.card({ act: 'data-act="new-list"', art: `<span class="cover blank">${icon('plus')}</span>`, name: 'New playlist', sub: 'Start fresh' })}</div>`);
+      ${this.card({ act: 'data-act="new-list"', art: `<span class="cover blank">${icon('plus')}</span>`, name: 'New playlist', sub: 'Start fresh' })}
+      ${this.card({ act: 'data-act="import"', art: `<span class="cover blank">${icon('import')}</span>`, name: 'Import a playlist', sub: sp ? 'From Spotify or a file' : 'From YouTube or a file' })}</div>`);
     if (!all.length && show('all', 'parts')) {
-      h.push(`<div class="empty first"><h2>Trim your first song</h2><p class="dim">${sp ? 'Search for a song' : 'Paste a YouTube link'}, keep the bit you love, and it shows up here.</p><button class="btn accent" data-act="add">${icon(this.text.icon)} Find a song</button></div>`);
+      h.push(`<div class="empty first"><h2>Trim your first song</h2><p class="dim">${sp ? 'Search for a song' : 'Paste a YouTube link'}, keep the bit you love, and it shows up here.</p><div class="pair"><button class="btn accent" data-act="add">${icon(this.text.icon)} Find a song</button><button class="btn soft" data-act="import">${icon('import')} Import a playlist</button></div></div>`);
     }
-    if (show('all', 'parts')) h.push(this.shelf('again', chip === 'parts' ? 'Your parts' : 'Newest parts', [...all].reverse().map(part)));
+    if (show('all', 'parts')) h.push(this.shelf('again', chip === 'parts' ? 'Your parts' : 'Newest parts', cuts.slice(0, 30).map(part)));
+    if (show('all', 'parts')) h.push(this.shelf('waiting', 'Ready to trim', waiting.slice(0, 30).map((s, i) => song(s, i, 'waiting'))));
     if (sp && show('all', 'spotify')) {
       const a = this.account;
       if (a === 'ask') h.push(`<div class="ask"><div><h2>See your Spotify music here</h2><p class="dim">Your top songs, recent plays and albums, ready to trim. Trimit only reads them.</p></div><button class="btn" data-act="allow">Allow</button></div>`);
-      else if (!a) h.push(`<section class="shelf"><h2>Your top songs</h2><div class="cards">${'<div class="card ghosted"><span class="cover"></span></div>'.repeat(6)}</div></section>`);
+      else if (!a) h.push(ghosts('Your top songs'));
       else {
         h.push(this.shelf('top', 'Your top songs', a.top.map((s, i) => song(s, i, 'top'))));
         h.push(this.shelf('recent', 'Recently played on Spotify', a.recent.map((s, i) => song(s, i, 'recent'))));
@@ -330,7 +343,15 @@ class Section {
         if (chip === 'spotify' && !a.top.length && !a.recent.length && !a.albums.length) h.push('<p class="dim">Nothing came back from Spotify. Play or save some music there, then reload.</p>');
       }
     }
-    if (show('all', 'parts')) h.push(this.shelf('mine', 'Trim another part', songs.map((s, i) => song(s, i, 'mine'))));
+    if (show('all', 'spotify')) {
+      for (const s of this.suggested ?? []) {
+        this.shelfSongs[s.id] = s.songs;
+        h.push(this.shelf(s.id, esc(s.title), s.songs.map((x, i) => song(x, i, esc(s.id)))));
+      }
+      if (!this.suggested) h.push(ghosts('Finding songs for you'));
+    }
+    if (show('all', 'parts')) h.push(this.shelf('mine', 'Trim another part', songs.slice(0, 30).map((s, i) => song(s, i, 'mine'))));
+    if (sp && show('all', 'spotify')) h.push(`<section class="shelf"><h2>Browse</h2><div class="moods">${MOODS.map(([label, q, c]) => `<button data-act="mood" data-q="${q}" style="background:${c}">${label}${icon('note')}</button>`).join('')}</div></section>`);
     setHtml($('.main'), `<div class="home"><h1 class="vh">Home</h1><div class="chips">${chips.map(([id, label]) => `<button data-act="chip" data-id="${id}" aria-pressed="${id === chip}">${label}</button>`).join('')}</div>${h.join('')}</div>`, true);
     root.querySelectorAll('.shelf').forEach((el) => {
       const row = el.querySelector('.cards'), more = el.querySelector('.more');
@@ -350,15 +371,100 @@ class Section {
   shelf(id, title, cards) {
     if (!cards.length) return '';
     const all = this.opened.has(id);
-    return `<section class="shelf"><header><h2>${title}</h2><button class="more" data-act="more" data-id="${id}">${all ? 'Show less' : 'Show all'}</button></header><div class="cards${all ? ' all' : ''}">${cards.join('')}</div></section>`;
+    return `<section class="shelf"><header><h2>${title}</h2><button class="more" data-act="more" data-id="${esc(id)}">${all ? 'Show less' : 'Show all'}</button></header><div class="cards${all ? ' all' : ''}">${cards.join('')}</div></section>`;
   }
 
   async loadAccount() {
     this.account = auth.canReadLibrary() ? null : 'ask';
     this.source.avatar().then((src) => { if (src && this === app) $('.me').innerHTML = `<img src="${esc(src)}" alt="">`; }, () => {});
-    if (this.account === 'ask') return;
-    this.account = await this.source.library();
-    if (this === app && this.view.page === 'home') { const { scrollTop } = $('.main'); this.renderHome(); this.paint(); $('.main').scrollTop = scrollTop; }
+    if (this.account !== 'ask') {
+      this.account = await this.source.library();
+      this.refreshHome();
+    }
+    this.loadDiscover();
+  }
+
+  // Songs you might like: seeded by the artists you trim most, then the ones you play most.
+  async loadDiscover() {
+    const mine = this.store.playlists.flatMap((p) => p.clips.map((c) => c.song));
+    const names = [...mine, ...(this.account?.top ?? []), ...(this.account?.recent ?? [])].map((s) => s.lead ?? s.artist.split(', ')[0]).filter(Boolean);
+    const score = new Map();
+    names.forEach((n, i) => score.set(n, (score.get(n) ?? 0) + (i < mine.length ? 3 : 1)));
+    const artists = [...score].sort((a, b) => b[1] - a[1]).map(([n]) => n);
+    this.suggested = await this.source.discover(artists, new Set(mine.map((s) => s.id))).catch(() => []);
+    this.refreshHome();
+  }
+
+  refreshHome() {
+    if (this !== app || this.view.page !== 'home') return;
+    const { scrollTop } = $('.main');
+    this.renderHome();
+    this.paint();
+    $('.main').scrollTop = scrollTop;
+  }
+
+  /* ----- import and export ----- */
+
+  renderImport() {
+    const sp = this.name === 'spotify';
+    $('.main').innerHTML = `
+      <div class="page"><div class="top"><h1>Import a playlist</h1></div>
+        <form class="find" data-form="import">${icon('link')}<label class="vh" for="ql">${this.text.list}</label>
+          <input class="field" id="ql" placeholder="${this.text.list}" autocomplete="off" spellcheck="false"><button class="btn accent">${icon('import')} Import</button></form>
+        <p class="note" role="status">Songs come in full. Play them as they are, or press Trim on the ones you want to cut.</p>
+        <label class="drop">${icon('file')}<span><b>Import a Trimit file</b><span class="dim">A playlist you or a friend exported</span></span><input type="file" class="vh" accept=".json,application/json"></label>
+        ${sp ? '<div class="theirs"></div>' : ''}
+      </div>`;
+    if (sp) this.showTheirs();
+  }
+
+  async showTheirs() {
+    const box = $('.theirs'), draw = (html) => { if (box.isConnected) box.innerHTML = html; };
+    if (!auth.canReadPlaylists()) return draw('<div class="ask"><div><h2>Pick from your Spotify playlists</h2><p class="dim">Spotify needs your OK once. Trimit only reads them.</p></div><button class="btn" data-act="allow">Allow</button></div>');
+    draw(ghosts('Your Spotify playlists'));
+    try {
+      this.theirs ??= await this.source.playlists();
+      draw(`<section class="shelf"><h2>Your Spotify playlists</h2>${this.theirs.length
+        ? `<div class="grid">${this.theirs.map((p, i) => this.card({ act: `data-act="import-one" data-i="${i}"`, art: cover(p.cover), name: p.title, sub: `${p.count} songs`, ic: 'import' })).join('')}</div>` : ''}
+        <p class="dim">Only playlists you made or help edit. Spotify doesn't let apps open the others.</p></section>`);
+    } catch (e) { draw(`<p class="note err">${esc(e.message)}</p>`); }
+  }
+
+  async importFrom(link) {
+    if (this.importing) return;
+    const view = this.view, note = $('.note');
+    this.importing = true;
+    $('.page').classList.add('working');
+    note.classList.remove('err');
+    note.textContent = 'Opening the playlist…';
+    $('.main').scrollTo({ top: 0, behavior: 'smooth' });
+    try {
+      const r = await this.source.importList(link, (n, total) => { note.textContent = `Getting songs: ${n} of ${total}`; });
+      if (this !== app) return;
+      if (!r.songs.length) throw new Error('No playable songs in that playlist.');
+      this.finishImport(r.name, r.songs.map(fullClip), r.skipped, view);
+    } catch (e) {
+      note.textContent = e.message;
+      note.classList.add('err');
+    } finally {
+      this.importing = false;
+      root.querySelector('.working')?.classList.remove('working');
+    }
+  }
+
+  finishImport(name, clips, skipped, view = this.view) {
+    const p = this.store.addPlaylist(name.slice(0, 80), clips);
+    if (this.view === view) this.go({ page: 'playlist', id: p.id }, { replace: true }); else this.renderLists();
+    toast(`Imported ${name}: ${count(p)}${skipped ? `. ${skipped} couldn't be played, so I left them out` : ''}`);
+  }
+
+  exportList() {
+    const p = this.list, a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([toFile(this.name, p)], { type: 'application/json' }));
+    a.download = `${p.name.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'playlist'}.trimit.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast(`Exported ${p.name}. Anyone with Trimit can import the file.`);
   }
 
   rowHtml(c, i) {
@@ -366,8 +472,8 @@ class Section {
     return `<li class="row-clip" draggable="true" data-id="${c.id}">
       <span class="idx num" title="Drag to reorder"><span class="n">${i + 1}</span><span class="eq"><i></i><i></i><i></i></span>${icon('grip')}</span>
       <button class="song" data-act="play-clip" aria-label="Play ${t}">${cover(c.song.cover)}<span class="cut"><b class="cut">${t}</b><span class="cut">${esc(c.song.artist)}</span></span></button>
-      <span class="when num">${fmt(c.start)} – ${fmt(c.end)}</span>
-      <span class="len num">${fmt(c.end - c.start)}</span>
+      ${c.full ? `<button class="when cutme" data-act="edit" title="Pick the part you want">${icon('cut')} Trim</button>` : `<span class="when num">${range(c)}</span>`}
+      <span class="len num">${c.end < UNKNOWN ? fmt(c.end - c.start) : '–'}</span>
       <span class="acts">
         <a class="icon" href="${esc(c.song.url)}" target="_blank" rel="noopener" aria-label="${this.text.open}" title="${this.text.open}">${icon('open')}</a>
         ${btn('edit', 'edit', `Edit this part of ${c.song.title}`)}${btn('dup', 'copy', 'Add another part of this song')}${btn('del', 'trash', `Remove ${c.song.title}`)}
@@ -454,6 +560,8 @@ class Section {
       const fab = el.querySelector('.fab');
       if (fab) setHtml(fab, icon(live && playing ? 'pause' : 'play'));
     });
+    const lib = $('button.lib');
+    if (lib) lib.title = lib.ariaLabel = $('.app').classList.contains('wide') ? 'Shrink your library' : 'Expand your library';
     $('[data-act=home]').classList.toggle('here', this.view.page === 'home');
     $('.topbar [data-act=add]').classList.toggle('here', this.view.page === 'add');
     $('[data-act=nav-back]').disabled = this.near(-1) < 0 && this.view.page === 'home';
@@ -558,6 +666,8 @@ class Section {
     for (const p of this.store.playlists) for (const c of p.clips) if (c.song.id === song.id) {
       c.song.duration = duration;
       if (c.start < duration - 1) c.end = Math.min(c.end, duration);
+      const len = root.querySelector(`.row-clip[data-id="${c.id}"] .len`);
+      if (len) len.textContent = fmt(c.end - c.start);
     }
     song.duration = duration;
     this.store.save();
@@ -578,7 +688,7 @@ class Section {
 
   openTrim(song, { clip = null, at = 0, listId = this.view.id } = {}) {
     const start = clip?.start ?? at;
-    const end = clip?.end ?? (song.duration ? Math.min(start + 30, song.duration) : start + 30);
+    const end = (clip?.full ? null : clip?.end) ?? (song.duration ? Math.min(start + 30, song.duration) : start + 30);
     this.go({ page: 'trim', id: listId, listId, song: { ...song }, clip, start, end });
   }
 
@@ -701,10 +811,19 @@ class Section {
       home: () => (view.page === 'home' ? $('.main').scrollTo({ top: 0, behavior: 'smooth' }) : this.go({ page: 'home', id: view.id })),
       'nav-back': () => this.travel(-1),
       'nav-fwd': () => this.travel(1),
-      wide: () => { store.settings.wide = $('.app').classList.toggle('wide'); store.save(); if (view.page === 'home') this.render(); },
+      wide: () => { store.settings.wide = $('.app').classList.toggle('wide'); store.save(); this.paint(); },
+      import: () => this.go({ page: 'import', id: view.id }),
+      'import-one': () => this.importFrom(this.theirs[el.dataset.i].url),
+      export: () => this.exportList(),
+      mood: () => { this.q = el.dataset.q; this.go({ page: 'add', id: view.id }); },
       chip: () => { this.chip = el.dataset.id; this.render(); },
       more: () => { const s = this.opened; if (!s.delete(el.dataset.id)) s.add(el.dataset.id); const { scrollTop } = $('.main'); this.render(); $('.main').scrollTop = scrollTop; },
-      cut: () => this.openTrim(this.shelfSongs[el.dataset.from][el.dataset.i]),
+      cut: () => {
+        const song = this.shelfSongs[el.dataset.from][el.dataset.i];
+        // An imported full song: trim it where it sits, rather than adding a second copy.
+        const p = el.dataset.from === 'waiting' && store.playlists.find((x) => x.clips.some((c) => c.full && c.song.id === song.id));
+        this.openTrim(song, p ? { clip: p.clips.find((c) => c.full && c.song.id === song.id), listId: p.id } : {});
+      },
       album: () => this.go({ page: 'add', id: view.id, album: this.account.albums[el.dataset.i].url }),
       allow: () => auth.login(auth.clientId()),
       'play-clip': () => (id === this.liveId ? engine.toggle() : this.playClip(view.id, id)),
@@ -778,6 +897,7 @@ class Section {
     if (!kind) return;
     e.preventDefault();
     if (kind === 'find') return this.find($('#q').value);
+    if (kind === 'import') return this.importFrom($('#ql').value);
     const err = $('.err');
     err.textContent = '';
     const v = this.view, f = e.target;
@@ -822,7 +942,12 @@ class Section {
 
   changed(e) {
     const el = e.target;
-    if (el.matches('.vol, .fadein')) this.store.save();
+    if (el.type === 'file') {
+      const [file] = el.files;
+      el.value = '';
+      file?.text().then((text) => { const p = fromFile(this.name, text); this.finishImport(p.name, p.clips, 0); })
+        .catch((err) => { const n = $('.note'); if (n) { n.textContent = err.message; n.classList.add('err'); } });
+    } else if (el.matches('.vol, .fadein')) this.store.save();
     else if (el.matches('.seek')) {
       this.seeking = false;
       const { item } = this.engine;
@@ -939,7 +1064,9 @@ function art(p) {
   const srcs = [...new Set(p.clips.map((c) => c.song.cover).filter(Boolean))];
   return srcs.length < 4 ? cover(srcs[0]) : `<span class="cover four">${srcs.slice(0, 4).map((s) => cover(s)).join('')}</span>`;
 }
-const count = (p) => `${p.clips.length} ${p.clips.length === 1 ? 'part' : 'parts'}`;
+const range = (c) => (c.full ? 'Full song' : `${fmt(c.start)} – ${fmt(c.end)}`);
+const ghosts = (title) => `<section class="shelf"><h2>${title}</h2><div class="cards">${'<div class="card ghosted"><span class="cover"></span></div>'.repeat(6)}</div></section>`;
+const count = (p) => `${p.clips.length} ${p.clips.some((c) => c.full) ? 'song' : 'part'}${p.clips.length === 1 ? '' : 's'}`;
 // Touch the page only when something changed: no flicker, no lost clicks.
 function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 const drawn = new WeakMap();
