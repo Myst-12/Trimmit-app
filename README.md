@@ -1,0 +1,16 @@
+# Trimit
+
+Save only the parts of songs you love and play them back to back. Spotify and YouTube are separate sections with separate playlists.
+
+**Run:** double-click `Start Trimit.command`, or `npm start`, then open http://127.0.0.1:5178. Needs Node; nothing to install.
+**Test:** `npm test`
+**Deploy:** it's a static site. On Vercel, import the repo with no build command. For Spotify, add `https://your-domain/callback` as a Redirect URI in your Spotify app.
+
+**Spotify setup:** needs Premium. Create an app at https://developer.spotify.com/dashboard with the Redirect URI shown in Trimit, then paste its Client ID into Trimit. It stays in your browser; there is no client secret.
+
+- `js/engine.js`: start/end points and fades. Doesn't know which service is playing.
+- `js/sources/`: one file per service, all with `find`, `load`, `pause`, `resume`, `seek`, `setVolume`, `state`.
+- `js/queue.js`: order, shuffle, repeat. `js/store.js`: playlists and where you left off, saved in this browser only.
+- `js/app.js`: every screen.
+
+Personal use only: Spotify's developer rules don't allow publishing something like this commercially, and forbid overlapping two songs, so parts fade out and in instead of crossfading.

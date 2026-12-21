@@ -1,0 +1,6 @@
+{
+  "name": "trimit",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node serve.mjs", "test": "node --test --test-timeout=20000 --test-force-exit" }
+}
