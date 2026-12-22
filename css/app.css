@@ -422,3 +422,16 @@ textarea.field { font-family: inherit; color: inherit; }
 .group .fab { opacity: 0; }
 /* always enough to scroll, so the floating video never traps a row underneath */
 .shut:has(.video.open) .main > :last-child { min-height: 100%; }
+
+.accent-pick { display: inline-flex; align-items: center; gap: 7px; margin: 10px 18px 0; color: var(--dim); font-size: 13px; }
+.accent-pick svg.i { width: 16px; height: 16px; }
+.accent-pick select { background: #262626; color: var(--text); border: 0; border-radius: 99px; padding: 6px 10px; font: inherit; font-weight: 600; }
+.group h2 { display: flex; align-items: center; gap: 8px; }
+.gname { font: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; border-radius: 6px; padding: 3px 8px; margin-left: -8px; min-width: 0; field-sizing: content; max-width: 100%; }
+.gname:focus { outline: 2px solid var(--text); background: var(--raised); }
+.group h2 svg.i { width: 16px; height: 16px; color: var(--dim); }
+.others { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; }
+.others button { background: #ffffff1a; color: var(--text); border-radius: 99px; padding: 5px 12px; font-weight: 600; transition: background .15s, transform .15s var(--ease); }
+.others button:active { transform: scale(.96); }
+@media (hover: hover) { .others button:hover { background: #ffffff30; } .gname:not(:focus):hover { background: #ffffff14; } }
+.others[hidden] { display: none; }

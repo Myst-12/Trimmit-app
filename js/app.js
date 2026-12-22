@@ -1,7 +1,7 @@
 import { Store } from './store.js';
 import { Queue } from './queue.js';
 import { Engine } from './engine.js';
-import { MAX_NAMES, canListen, listen, splitNames } from './names.js';
+import { MAX_NAMES, canListen, defaultLang, languages, listen, splitNames } from './names.js';
 import { MIXES, mixOf } from './transitions.js';
 import { clamp, esc, fmt, parseTime, uid } from './util.js';
 import { icon } from './icons.js';
@@ -953,6 +953,7 @@ class Section {
       },
       mic: () => this.toggleMic(),
       'pick-one': () => this.pickOne(el.closest('.group'), Number(el.dataset.i)),
+      'rename-one': () => this.renameOne(el.closest('.group'), el.dataset.to),
       'pick-top': () => this.pickTop(),
       'add-many': () => this.addMany(),
       import: () => this.go({ page: 'import', id: view.id }),
@@ -1014,6 +1015,7 @@ class Section {
           <textarea class="field" id="qm" rows="2" placeholder="${say}" autocomplete="off" spellcheck="false">${esc(this.many)}</textarea>
           ${sp && canListen ? `<button type="button" class="mic" data-act="mic" aria-label="Say the names" title="Say the names">${icon('mic')}</button>` : ''}</form>
         <p class="note" role="status"></p>
+        ${sp && canListen ? `<label class="accent-pick">${icon('mic')} I speak <select id="lang">${languages(this.lang).map(([id, label]) => `<option value="${id}" ${id === this.lang ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>` : ''}
         <div class="groups"></div>
         <div class="pickbar" hidden><button class="btn soft" data-act="pick-top">${icon('check')} Top result for each</button>
           <label class="pick">${icon('list')}<span class="vh">Playlist</span><select id="many-list">${playlists.map((p) => `<option value="${p.id}" ${p.id === this.view.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
@@ -1025,6 +1027,8 @@ class Section {
     box.setSelectionRange(box.value.length, box.value.length);
     if (this.many) this.findMany(this.many);
   }
+
+  get lang() { return this.store.settings.lang ?? defaultLang(); }
 
   sayMany(msg, bad = false) { const n = $('.note'); if (n) { n.textContent = msg; n.classList.toggle('err', bad); } }
 
@@ -1051,10 +1055,18 @@ class Section {
       const el = document.createElement('section');
       el.className = 'shelf group';
       el.dataset.key = key(name);
-      el.innerHTML = `<h2 class="cut">${esc(name)}</h2><div class="cards">${'<div class="card ghosted"><span class="cover"></span></div>'.repeat(5)}</div>`;
+      el.dataset.name = name;
+      el.innerHTML = `${this.name === 'spotify' ? `<h2><input class="gname" value="${esc(name)}" aria-label="Song name, edit to fix it" title="Click to fix this name" spellcheck="false" autocomplete="off">${icon('edit')}</h2>` : `<h2 class="cut">${esc(name)}</h2>`}
+        <p class="others dim"></p><div class="cards">${'<div class="card ghosted"><span class="cover"></span></div>'.repeat(5)}</div>`;
       return el;
     });
-    $('.groups').replaceChildren(...els);
+    // Guesses can arrive after a row is already up.
+    for (const el of els) {
+      const others = this.guesses?.get(el.dataset.key) ?? [], p = el.querySelector('.others');
+      p.hidden = !others.length;
+      setHtml(p, `Or did you say ${others.slice(0, 4).map((o) => `<button data-act="rename-one" data-to="${esc(o)}">${esc(o)}</button>`).join('')}`);
+    }
+    if (els.some((el, i) => $('.groups').children[i] !== el) || $('.groups').children.length !== els.length) $('.groups').replaceChildren(...els);
     this.hintMany();
     if (all.length > MAX_NAMES) this.sayMany(`That's ${all.length} songs. I'm doing the first ${MAX_NAMES}; add these, then paste the rest.`);
     this.paintPicks();
@@ -1074,9 +1086,9 @@ class Section {
   }
 
   async fillGroup(el) {
-    const name = el.dataset.key, shown = el.querySelector('h2').textContent; // links are case-sensitive, so use the original
+    const name = el.dataset.key, shown = el.dataset.name; // links are case-sensitive, so use the original
     const link = this.name === 'youtube' && parseYouTube(shown), body = el.querySelector('.cards');
-    const tell = (html) => { body.className = 'dim'; body.innerHTML = html; el.dataset.state = 'none'; };
+    const tell = (html) => { body.className = 'dim told'; body.innerHTML = html; el.dataset.state = 'none'; };
     if (this.name === 'youtube' && !link) return tell(`That isn't a link. <a href="https://www.youtube.com/results?search_query=${encodeURIComponent(shown)}" target="_blank" rel="noopener">Look for it on YouTube</a>, then paste the link here.`);
     try {
       const found = this.cache.get(name) ?? await this.source.find(shown);
@@ -1088,6 +1100,20 @@ class Section {
       el.dataset.state = 'done';
       this.paintPicks();
     } catch (e) { tell(esc(e.message)); }
+  }
+
+  // Fix one name without retyping the rest.
+  renameOne(el, to) {
+    const names = splitNames(this.many), i = names.findIndex((n) => n.toLowerCase() === el.dataset.key);
+    const name = splitNames(to).join(', ');
+    if (i < 0 || !name || name === names[i]) return void (el.querySelector('.gname').value = el.dataset.name);
+    // The old name becomes a guess, so a wrong tap can be undone.
+    const others = this.guesses?.get(el.dataset.key) ?? [];
+    this.guesses = new Map(this.guesses).set(name.toLowerCase(), [names[i], ...others.filter((o) => o !== name)]);
+    names[i] = name;
+    this.many = $('#qm').value = names.join(', ');
+    this.saveUi();
+    this.findMany(this.many);
   }
 
   pickOne(el, i) {
@@ -1134,8 +1160,10 @@ class Section {
     const show = (on) => { const b = $('.mic'); if (b) { b.classList.toggle('on', on); b.title = b.ariaLabel = on ? 'Stop listening' : 'Say the names'; } };
     try {
       const mic = this.mic = listen({
-        onText: (text) => {
+        lang: this.lang,
+        onText: (text, guesses) => {
           if (this.mic !== mic || !box.isConnected) return;
+          this.guesses = new Map([...(this.guesses ?? []), ...guesses]);
           this.many = box.value = had && text ? `${had}, ${text}` : had || text;
           box.scrollTop = box.scrollHeight;
           clearTimeout(this.findTimer);
@@ -1261,7 +1289,9 @@ class Section {
       el.value = '';
       file?.text().then((text) => { const p = fromFile(this.name, text); this.finishImport(p.name, p.clips, 0); })
         .catch((err) => { const n = $('.note'); if (n) { n.textContent = err.message; n.classList.add('err'); } });
-    } else if (el.matches('.vol, .fadein')) this.store.save();
+    } else if (el.matches('.gname')) this.renameOne(el.closest('.group'), el.value);
+    else if (el.id === 'lang') { this.store.settings.lang = el.value; this.store.save(); this.mic?.stop(); }
+    else if (el.matches('.vol, .fadein')) this.store.save();
     else if (el.matches('.seek')) {
       this.seeking = false;
       const { item } = this.engine;
