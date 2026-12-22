@@ -8,6 +8,8 @@ Save only the parts of songs you love and play them back to back. Spotify and Yo
 
 **Spotify setup:** needs Premium. Create an app at https://developer.spotify.com/dashboard with the Redirect URI shown in Trimit, then paste its Client ID into Trimit. It stays in your browser; there is no client secret.
 
+**Several songs at once:** Search > Several songs. Type names with a comma between each, or press the mic and say "comma" (Spotify only; Chrome's speech service does the listening). On YouTube, paste links with commas.
+
 **Import and export:** import a YouTube playlist link (public or unlisted), a Spotify playlist you own, or a Trimit file. Songs come in full, ready to trim. Export saves a playlist as a `.trimit.json` file with links and times, no audio.
 
 - `js/transfer.js`: reads and writes those files.

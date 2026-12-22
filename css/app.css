@@ -380,3 +380,45 @@ dialog .save { display: flex; justify-content: flex-end; gap: 10px; margin-top: 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 /* library arrow: points the way it will move */
 .app.wide button.lib svg.i + svg.i { rotate: 180deg; }
+
+/* sidebar slid away; a YouTube video has to stay in sight, so it floats */
+.side { overflow: hidden; }
+.app.shut { grid-template-columns: 0 minmax(0, 1fr); }
+.shut .side { visibility: hidden; padding: 0; margin-right: -8px; }
+.shut .video.open { visibility: visible; position: fixed; right: 26px; bottom: 116px; width: 320px; height: 200px; z-index: 4; box-shadow: 0 12px 32px #000c; }
+.shut:has(.video.open) .main { padding-bottom: 224px; }
+.shut [data-act=side] { color: var(--accent); }
+
+/* several songs */
+.many .field { display: block; width: 100%; resize: none; border-radius: 22px; padding: 16px 70px 16px 22px; line-height: 1.5; }
+.mic { position: absolute; right: 12px; top: 50%; width: 46px; height: 46px; margin-top: -23px; border-radius: 50%; display: grid; place-items: center; background: #ffffff1c; transition: background .15s, transform .15s var(--ease); }
+.mic:active { transform: scale(.94); }
+.mic.on { background: var(--accent); color: #000; animation: hear 1.2s ease-in-out infinite alternate; }
+@keyframes hear { to { box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent) 28%, transparent); } }
+.group > .dim { margin-top: 10px; }
+.group .card[aria-pressed=true] { background: #ffffff1f; }
+.group .card[aria-pressed=true] .cover { outline: 3px solid var(--accent); }
+.group .card[aria-pressed=true] .fab { opacity: 1; transform: none; }
+.pickbar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 24px; padding: 14px 0; background: linear-gradient(#0000, var(--panel) 22%); z-index: 3; }
+.pickbar[hidden] { display: none; }
+.pickbar .pick { margin-left: auto; margin-right: 0; }
+.pickbar .btn:disabled { opacity: .45; }
+@media (hover: hover) { .mic:not(.on):hover { background: #ffffff2e; } }
+@media (max-width: 720px) {
+  .app.shut { grid-template-columns: minmax(0, 1fr); }
+  .shut .side { max-height: 0; margin: 0 0 -8px; }
+  [data-act=nav-fwd] { display: none; }
+  .shut .video.open { right: 14px; bottom: 150px; width: 240px; }
+  .pickbar .btn { flex: 1; padding-inline: 14px; } .pickbar .pick { order: -1; margin: 0; }
+}
+textarea.field { font-family: inherit; color: inherit; }
+.pickbar { bottom: -1px; padding-bottom: 20px; }
+.group { margin-top: 22px; }
+.group h2 { font-size: 19px; }
+.group .cards { grid-auto-columns: 148px; }
+.group .card { padding: 10px; }
+.group .card b { font-size: 14px; }
+.group .fab { width: 36px; height: 36px; right: 8px; bottom: 8px; }
+.group .fab { opacity: 0; }
+/* always enough to scroll, so the floating video never traps a row underneath */
+.shut:has(.video.open) .main > :last-child { min-height: 100%; }

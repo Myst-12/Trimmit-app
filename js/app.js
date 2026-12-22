@@ -1,6 +1,7 @@
 import { Store } from './store.js';
 import { Queue } from './queue.js';
 import { Engine } from './engine.js';
+import { MAX_NAMES, canListen, listen, splitNames } from './names.js';
 import { MIXES, mixOf } from './transitions.js';
 import { clamp, esc, fmt, parseTime, uid } from './util.js';
 import { icon } from './icons.js';
@@ -125,7 +126,7 @@ class Section {
     root.innerHTML = `
       <div class="app" data-source="${name}">
         <header class="topbar">
-          <strong class="logo">Trimit</strong>
+          ${btn('side', 'panel', 'Hide sidebar')}<strong class="logo">Trimit</strong>
           ${btn('nav-back', 'back', 'Go back')}${btn('nav-fwd', 'fwd', 'Go forward')}
           <button class="round" data-act="home" aria-label="Home" title="Home">${icon('home')}</button>
           <button class="round" data-act="add" aria-label="Find a song" title="Find a song">${icon('search')}</button>
@@ -190,6 +191,7 @@ class Section {
     this.restore();
     this.hist = [this.view];
     $('.app').classList.toggle('wide', name === 'youtube' || this.store.settings.wide !== false);
+    $('.app').classList.toggle('shut', !!this.store.settings.shut);
     if (name === 'spotify') this.loadAccount(); else this.loadDiscover();
     addEventListener('pagehide', () => this.saveUi(true), { signal });
     this.render();
@@ -208,14 +210,15 @@ class Section {
     const { clip, ...view } = this.view, { engine } = this;
     const live = engine.mode === 'queue' ? engine : this.resumeItem;
     this.store.saveUi({
-      view: { ...view, clipId: clip?.id }, q: this.q,
+      view: { ...view, clipId: clip?.id }, q: this.q, many: this.many,
       now: live?.item ? { list: this.queue.playlistId, clip: live.item.id, pos: live.pos } : null,
     });
   }
 
   restore() {
-    const { view, now, q } = this.store.loadUi();
+    const { view, now, q, many } = this.store.loadUi();
     this.q = q ?? '';
+    this.many = many ?? '';
     const p = now && this.store.playlist(now.list), item = p?.clips.find((c) => c.id === now.clip);
     if (item) {
       this.queue.start(p.id, p.clips.map((c) => c.id), item.id, this.store.settings.shuffle);
@@ -229,6 +232,7 @@ class Section {
   }
 
   destroy() {
+    this.mic?.abort();
     this.saveUi(true);
     cancelAnimationFrame(this.raf);
     clearTimeout(this.findTimer);
@@ -260,6 +264,7 @@ class Section {
       this.resumeItem = this.engine.mode === 'queue' && this.engine.item ? { item: this.engine.item, pos: this.engine.pos } : null;
       this.engine.pause();
     }
+    this.mic?.abort();
     this.view = view;
     this.render();
     $('.main').scrollTop = 0;
@@ -567,9 +572,16 @@ class Section {
     this.engine.play(clip, { at: Math.max(clip.start, end - 3 - (spill ? 0 : out ?? this.store.settings.fade)) });
   }
 
+  // Search takes one song, or several names with commas between them.
+  modeHtml(several) {
+    return `<div class="chips"><button data-act="several" data-v="" aria-pressed="${!several}">One song</button><button data-act="several" data-v="1" aria-pressed="${several}">Several songs</button></div>`;
+  }
+
   renderAdd() {
+    if (this.store.settings.several && !this.view.album) return this.renderMany();
     $('.main').innerHTML = `
       <div class="page"><div class="top"><h1>Find a song</h1></div>
+        ${this.modeHtml(false)}
         <form class="find" data-form="find" role="search">${icon(this.text.icon)}<label class="vh" for="q">${this.text.find}</label>
           <input class="field" id="q" placeholder="${this.text.find}" autocomplete="off" spellcheck="false" value="${this.view.album ? '' : esc(this.q)}"><span class="spin"></span></form>
         <p class="note" role="status">${this.text.hint}</p><ul class="found"></ul></div>`;
@@ -650,6 +662,8 @@ class Section {
       const fab = el.querySelector('.fab');
       if (fab) setHtml(fab, icon(live && playing ? 'pause' : 'play'));
     });
+    const side = $('[data-act=side]');
+    side.title = side.ariaLabel = $('.app').classList.contains('shut') ? 'Show sidebar' : 'Hide sidebar';
     const lib = $('button.lib');
     if (lib) lib.title = lib.ariaLabel = $('.app').classList.contains('wide') ? 'Shrink your library' : 'Expand your library';
     $('[data-act=home]').classList.toggle('here', this.view.page === 'home');
@@ -930,10 +944,21 @@ class Section {
       'nav-back': () => this.travel(-1),
       'nav-fwd': () => this.travel(1),
       wide: () => { store.settings.wide = $('.app').classList.toggle('wide'); store.save(); this.paint(); },
+      side: () => { store.settings.shut = $('.app').classList.toggle('shut'); store.save(); this.paint(); },
+      several: () => {
+        store.settings.several = !!el.dataset.v;
+        store.save();
+        if (el.dataset.v && !this.many && /,/.test(this.q)) this.many = this.q;
+        this.render();
+      },
+      mic: () => this.toggleMic(),
+      'pick-one': () => this.pickOne(el.closest('.group'), Number(el.dataset.i)),
+      'pick-top': () => this.pickTop(),
+      'add-many': () => this.addMany(),
       import: () => this.go({ page: 'import', id: view.id }),
       'import-one': () => this.importFrom(this.theirs[el.dataset.i].url),
       export: () => this.exportList(),
-      mood: () => { this.q = el.dataset.q; this.go({ page: 'add', id: view.id }); },
+      mood: () => { store.settings.several = false; this.q = el.dataset.q; this.go({ page: 'add', id: view.id }); },
       chip: () => { this.chip = el.dataset.id; this.render(); },
       more: () => { const s = this.opened; if (!s.delete(el.dataset.id)) s.add(el.dataset.id); const { scrollTop } = $('.main'); this.render(); $('.main').scrollTop = scrollTop; },
       cut: () => {
@@ -945,7 +970,7 @@ class Section {
       album: () => this.go({ page: 'add', id: view.id, album: this.account.albums[el.dataset.i].url }),
       allow: () => auth.login(auth.clientId()),
       'play-clip': () => (id === this.liveId ? engine.toggle() : this.playClip(view.id, id)),
-      add: () => (view.page === 'add' && !view.album ? $('#q').select() : this.go({ page: 'add', id: view.id })),
+      add: () => (view.page === 'add' && !view.album ? $('#q, #qm').select() : this.go({ page: 'add', id: view.id })),
       edit: () => this.openTrim(clip.song, { clip }),
       dup: () => this.openTrim(clip.song, { at: Math.min(clip.end, Math.max(0, (clip.song.duration || Infinity) - 5)) }),
       del: () => this.removeClip(id),
@@ -973,6 +998,163 @@ class Section {
       },
     };
     acts[el.dataset.act]?.();
+  }
+
+  /* ----- several songs at once ----- */
+
+  renderMany() {
+    const sp = this.name === 'spotify', { playlists } = this.store;
+    const say = sp ? 'Dune, Duet, Kiss the Ring' : 'Paste YouTube links with a comma between each';
+    this.names = [];
+    this.picks = new Map(); // name -> chosen song
+    $('.main').innerHTML = `
+      <div class="page"><div class="top"><h1>Find several songs</h1></div>
+        ${this.modeHtml(true)}
+        <form class="find many" data-form="many" role="search"><label class="vh" for="qm">Song names with commas between them</label>
+          <textarea class="field" id="qm" rows="2" placeholder="${say}" autocomplete="off" spellcheck="false">${esc(this.many)}</textarea>
+          ${sp && canListen ? `<button type="button" class="mic" data-act="mic" aria-label="Say the names" title="Say the names">${icon('mic')}</button>` : ''}</form>
+        <p class="note" role="status"></p>
+        <div class="groups"></div>
+        <div class="pickbar" hidden><button class="btn soft" data-act="pick-top">${icon('check')} Top result for each</button>
+          <label class="pick">${icon('list')}<span class="vh">Playlist</span><select id="many-list">${playlists.map((p) => `<option value="${p.id}" ${p.id === this.view.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+          <button class="btn accent" data-act="add-many"></button></div>
+      </div>`;
+    this.hintMany();
+    const box = $('#qm');
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+    if (this.many) this.findMany(this.many);
+  }
+
+  sayMany(msg, bad = false) { const n = $('.note'); if (n) { n.textContent = msg; n.classList.toggle('err', bad); } }
+
+  hintMany() {
+    const n = this.names.length, sp = this.name === 'spotify';
+    if (this.mic) return this.sayMany('Listening. Say “comma” between songs, and press the mic again when you’re done.');
+    if (n > 1) return this.sayMany(`${n} ${sp ? 'names' : 'links'}. Pick the right song for each.`);
+    if (n) return this.sayMany(`That's one ${sp ? 'name' : 'link'}. Put a comma before the next one.`);
+    this.sayMany(sp ? `Commas are a must: type one between names${canListen ? ', or say “comma” if you use the mic. Your browser turns speech into text, and may send the audio to its maker to do it.' : '.'}`
+      : 'Commas are a must. YouTube only lets Trimit open links, not search by name.');
+  }
+
+  // Keeps the groups that are still there, so typing on never loses a pick.
+  findMany(text) {
+    clearTimeout(this.findTimer);
+    if (this.view.page !== 'add' || !$('.groups')) return;
+    const all = splitNames(text), names = all.slice(0, MAX_NAMES), key = (n) => n.toLowerCase();
+    const old = new Map([...$('.groups').children].map((el) => [el.dataset.key, el]));
+    this.names = names;
+    for (const k of this.picks.keys()) if (!names.some((n) => key(n) === k)) this.picks.delete(k);
+    const els = names.map((name) => {
+      const had = old.get(key(name));
+      if (had) return had;
+      const el = document.createElement('section');
+      el.className = 'shelf group';
+      el.dataset.key = key(name);
+      el.innerHTML = `<h2 class="cut">${esc(name)}</h2><div class="cards">${'<div class="card ghosted"><span class="cover"></span></div>'.repeat(5)}</div>`;
+      return el;
+    });
+    $('.groups').replaceChildren(...els);
+    this.hintMany();
+    if (all.length > MAX_NAMES) this.sayMany(`That's ${all.length} songs. I'm doing the first ${MAX_NAMES}; add these, then paste the rest.`);
+    this.paintPicks();
+    this.fillGroups();
+  }
+
+  // Three searches at a time, top to bottom.
+  async fillGroups() {
+    this.groupsBusy ??= 0;
+    while (this.groupsBusy < 3) {
+      const el = root.querySelector('.group:not([data-state])');
+      if (!el) return;
+      el.dataset.state = 'busy';
+      this.groupsBusy++;
+      this.fillGroup(el).finally(() => { this.groupsBusy--; if (this === app) this.fillGroups(); });
+    }
+  }
+
+  async fillGroup(el) {
+    const name = el.dataset.key, shown = el.querySelector('h2').textContent; // links are case-sensitive, so use the original
+    const link = this.name === 'youtube' && parseYouTube(shown), body = el.querySelector('.cards');
+    const tell = (html) => { body.className = 'dim'; body.innerHTML = html; el.dataset.state = 'none'; };
+    if (this.name === 'youtube' && !link) return tell(`That isn't a link. <a href="https://www.youtube.com/results?search_query=${encodeURIComponent(shown)}" target="_blank" rel="noopener">Look for it on YouTube</a>, then paste the link here.`);
+    try {
+      const found = this.cache.get(name) ?? await this.source.find(shown);
+      if (!link) this.cache.set(name, found);
+      if (!found.songs.length) return tell('Nothing found. Try adding the artist.');
+      el.songs = found.songs;
+      if (link) { el.querySelector('h2').textContent = found.songs[0].title; this.picks.set(name, found.songs[0]); }
+      body.innerHTML = found.songs.map((s, i) => this.card({ act: `data-act="pick-one" data-i="${i}" aria-pressed="false"`, art: cover(s.cover), name: s.title, sub: s.artist, ic: 'check' })).join('');
+      el.dataset.state = 'done';
+      this.paintPicks();
+    } catch (e) { tell(esc(e.message)); }
+  }
+
+  pickOne(el, i) {
+    const k = el.dataset.key, s = el.songs[i];
+    if (this.picks.get(k) === s) this.picks.delete(k); else this.picks.set(k, s);
+    this.paintPicks();
+  }
+
+  pickTop() {
+    for (const el of root.querySelectorAll('.group')) if (el.songs && !this.picks.has(el.dataset.key)) this.picks.set(el.dataset.key, el.songs[0]);
+    this.paintPicks();
+  }
+
+  paintPicks() {
+    const bar = $('.pickbar');
+    if (!bar) return;
+    for (const el of root.querySelectorAll('.group')) {
+      const chosen = this.picks.get(el.dataset.key);
+      el.querySelectorAll('.card[data-i]').forEach((c) => { c.ariaPressed = el.songs[c.dataset.i] === chosen; });
+    }
+    const n = this.picks.size, b = bar.querySelector('.accent');
+    bar.hidden = !this.names.length;
+    b.disabled = !n;
+    b.textContent = n ? `Add ${n} song${n === 1 ? '' : 's'}` : 'Pick a song';
+  }
+
+  addMany() {
+    const p = this.store.playlist($('#many-list').value);
+    const songs = this.names.map((n) => this.picks.get(n.toLowerCase())).filter(Boolean);
+    p.clips.push(...songs.map(fullClip));
+    this.store.save();
+    this.syncQueue(p.id);
+    this.many = '';
+    this.go({ page: 'playlist', id: p.id });
+    toast(`Added ${songs.length} song${songs.length === 1 ? '' : 's'}. Press Trim to pick your part of each.`);
+  }
+
+  // Music would drown you out, so it pauses while the mic is on.
+  toggleMic() {
+    if (this.mic) return this.mic.stop();
+    const box = $('#qm'), had = box.value.trim().replace(/,$/, ''), { engine } = this;
+    const paused = engine.playing ? engine.item : null;
+    engine.pause();
+    const show = (on) => { const b = $('.mic'); if (b) { b.classList.toggle('on', on); b.title = b.ariaLabel = on ? 'Stop listening' : 'Say the names'; } };
+    try {
+      const mic = this.mic = listen({
+        onText: (text) => {
+          if (this.mic !== mic || !box.isConnected) return;
+          this.many = box.value = had && text ? `${had}, ${text}` : had || text;
+          box.scrollTop = box.scrollHeight;
+          clearTimeout(this.findTimer);
+          this.findTimer = setTimeout(() => this.findMany(this.many), 900);
+        },
+        onEnd: (problem) => {
+          this.mic = null;
+          if (this !== app) return;
+          if (paused && engine.item === paused && !engine.playing) engine.toggle();
+          show(false);
+          if (!box.isConnected) return;
+          this.findMany(this.many);
+          this.saveUi();
+          if (problem) this.sayMany(problem, true);
+        },
+      });
+    } catch { return this.sayMany("Voice didn't start. Try again, or type the names.", true); }
+    show(true);
+    this.hintMany();
   }
 
   markable() {
@@ -1022,6 +1204,7 @@ class Section {
     if (!kind) return;
     e.preventDefault();
     if (kind === 'find') return this.find($('#q').value);
+    if (kind === 'many') return this.findMany($('#qm').value);
     if (kind === 'import') return this.importFrom($('#ql').value);
     const err = $('.err');
     err.textContent = '';
@@ -1058,6 +1241,11 @@ class Section {
       const { item } = this.engine;
       if (item) setText($('.t0'), fmt((el.value / 1000) * (Math.min(item.end, item.song.duration || item.end) - item.start)));
       fill(el);
+    } else if (el.id === 'qm') {
+      this.many = el.value;
+      this.saveUi();
+      clearTimeout(this.findTimer);
+      this.findTimer = setTimeout(() => this.findMany(this.many), 600);
     } else if (el.id === 'q') {
       this.q = el.value;
       this.saveUi();
@@ -1089,7 +1277,8 @@ class Section {
   }
 
   key(e) {
-    if (e.target.closest('input:not([type=range]), select, dialog') || e.metaKey || e.ctrlKey) return;
+    if (e.target.id === 'qm' && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); return this.findMany(e.target.value); }
+    if (e.target.closest('input:not([type=range]), textarea, select, dialog') || e.metaKey || e.ctrlKey) return;
     const handle = e.target.closest('.handle');
     const row = e.target.closest('.row-clip');
     const dir = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
