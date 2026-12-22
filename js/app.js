@@ -503,6 +503,9 @@ class Section {
       <div class="page"><div class="top"><h1>${clip ? 'Edit part' : 'Pick your part'}</h1></div>
         <div class="trimhead">${cover(song.cover)}<div><h2>${esc(song.title)}</h2><p class="dim">${esc(song.artist)}</p></div></div>
         <form class="editor" data-form="save">
+          <div class="chips range" role="group" aria-label="What plays while you trim">
+            <button type="button" data-act="t-range" data-whole="" title="Playback stays inside the box">${icon('cut')} Inside the box</button>
+            <button type="button" data-act="t-range" data-whole="1" title="Listen anywhere, to find the bit you want">${icon('note')} Whole song</button></div>
           <div class="ruler num"></div>
           <div class="track"><div class="part"></div>
             <div class="handle s" role="slider" tabindex="0" aria-label="Start" data-h="start" aria-valuemin="0"></div>
@@ -512,7 +515,7 @@ class Section {
             <button type="button" class="btn soft" data-act="t-start" title="Start the part at the playhead (I)">${icon('markin')} Start here</button>
             <div class="mid">
               <button type="button" class="icon" data-act="jump" data-d="-5" aria-label="Back 5 seconds" title="Back 5s (←)">${icon('back5')}</button>
-              <button type="button" class="playbig" data-act="t-play" aria-label="Play song" title="Play song (Space)">${icon('play')}</button>
+              <button type="button" class="playbig" data-act="t-play" aria-label="Play" title="Play (Space)">${icon('play')}</button>
               <button type="button" class="icon" data-act="jump" data-d="5" aria-label="Forward 5 seconds" title="Forward 5s (→)">${icon('fwd5')}</button>
             </div>
             <button type="button" class="btn soft" data-act="t-end" title="End the part at the playhead (O)">End here ${icon('markout')}</button>
@@ -575,9 +578,10 @@ class Section {
     $('.video')?.classList.toggle('open', !!item);
     const tp = $('[data-act=t-play]');
     if (tp) {
+      root.querySelectorAll('[data-act=t-range]').forEach((b) => { b.ariaPressed = !!b.dataset.whole === !!this.store.settings.whole; });
       const raw = playing && item.raw, preview = playing && !item.raw;
       setHtml(tp, icon(raw ? 'pause' : 'play'));
-      tp.ariaLabel = raw ? 'Pause song' : 'Play song';
+      tp.ariaLabel = raw ? 'Pause' : 'Play';
       const len = `<b class="num">${fmt(this.view.end - this.view.start, true)}</b>`;
       setHtml($('[data-act=t-preview]'), preview ? `<span>${icon('stop')} Stop</span>${len}` : `<span>${icon('ear')} Preview part</span>${len}`);
       $('[data-act=t-preview]').classList.toggle('active', preview);
@@ -674,16 +678,37 @@ class Section {
     const v = this.view;
     if (v.page === 'trim' && v.song.id === song.id) {
       v.song.duration = duration;
-      if (this.engine.item?.raw) this.engine.item.end = duration;
       v.end = Math.min(v.end, duration);
       if (v.start >= v.end - 1) v.start = Math.max(0, v.end - 30);
+      this.syncPreview();
       this.paintTrim();
     }
   }
 
   playRaw(at) {
-    const { song } = this.view;
-    this.engine.play({ id: 'raw', raw: true, song, start: 0, end: song.duration || 86400 }, { at, mode: 'preview' });
+    const { song } = this.view, r = this.trimRange;
+    this.engine.play({ id: 'raw', raw: true, song, ...r }, { at: this.inRange(at), mode: 'preview' });
+  }
+
+  // Where playback may go while trimming: the green box, or anywhere with "Whole song" on.
+  get trimRange() {
+    const { start, end, song } = this.view;
+    return this.store.settings.whole ? { start: 0, end: song.duration || UNKNOWN } : { start, end };
+  }
+
+  // Outside the box? Go to its start, or to its last 3 seconds so you hear how it ends.
+  inRange(t) {
+    const r = this.trimRange;
+    return t < r.start ? r.start : t >= r.end ? Math.max(r.start, r.end - 3) : t;
+  }
+
+  // The box changed: keep whatever is playing inside it.
+  syncPreview() {
+    const { engine } = this, { item } = engine;
+    if (engine.mode !== 'preview' || !item) return;
+    Object.assign(item, item.raw ? this.trimRange : { start: this.view.start, end: this.view.end });
+    const pos = engine.now(), to = clamp(pos, item.start, item.end) === pos && pos < item.end ? pos : pos < item.start ? item.start : Math.max(item.start, item.end - 3);
+    if (to !== pos) engine.seek(to);
   }
 
   openTrim(song, { clip = null, at = 0, listId = this.view.id } = {}) {
@@ -709,6 +734,7 @@ class Section {
     if (push && which === 'end' && t < v.start + 1) v.start = Math.max(0, t - 30);
     if (which === 'start') v.start = clamp(t, 0, v.end - 1);
     else v.end = clamp(t, v.start + 1, max);
+    if (!this.held) this.syncPreview(); // mid-drag, wait for the release
     this.paintTrim();
     if (seek && which === 'start' && this.engine.mode === 'preview' && this.engine.item?.raw) this.engine.seek(v.start);
   }
@@ -716,7 +742,7 @@ class Section {
   jump(d) {
     const { engine } = this;
     if (engine.mode === 'preview' && engine.item?.raw) engine.seek(engine.pos + d);
-    else this.playRaw(clamp(this.view.start + d, 0, this.trimLength - 1));
+    else this.playRaw(this.view.start + d);
     this.paintTime();
   }
 
@@ -840,6 +866,7 @@ class Section {
         store.save(); this.paint();
       },
       't-play': () => (engine.mode === 'preview' && engine.item?.raw ? engine.toggle() : this.playRaw(view.start)),
+      't-range': () => { store.settings.whole = !!el.dataset.whole; store.save(); this.syncPreview(); this.paint(); },
       't-start': () => { if (this.markable()) this.setTrim('start', engine.now(), { push: true }); },
       't-end': () => { if (this.markable()) this.setTrim('end', engine.now(), { push: true }); },
       't-preview': () => {
@@ -914,6 +941,7 @@ class Section {
       const at = Math.min(end, Math.max(0, (v.song.duration || Infinity) - 5));
       Object.assign(v, { song: { ...v.song }, listId, start: at, end: Math.min(at + 30, v.song.duration || Infinity) });
       document.activeElement?.blur();
+      this.syncPreview();
       this.paintTrim();
       return;
     }
@@ -1032,7 +1060,8 @@ class Section {
     const slip = which ? at(e) - this.view[which] : 0;
     const move = (ev) => {
       if (which) return this.setTrim(which, at(ev) - slip);
-      this.scrub = at(ev);
+      const r = this.trimRange;
+      this.scrub = clamp(at(ev), r.start, Math.min(r.end, len));
       this.paintHead(this.scrub);
     };
     const stop = new AbortController();
@@ -1042,7 +1071,7 @@ class Section {
       handle?.classList.remove('held');
       if (this.view.page !== 'trim') return;
       if (which) return this.setTrim(which, this.view[which], { seek: true });
-      const t = this.scrub;
+      const t = this.inRange(this.scrub);
       this.scrub = null;
       if (this.engine.mode === 'preview' && this.engine.item?.raw) this.engine.seek(t); else this.playRaw(t);
       this.paintTime();

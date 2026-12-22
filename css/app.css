@@ -206,6 +206,9 @@ svg.i.solid { fill: currentColor; stroke-width: 1; }
 .trimhead h2 { font-size: clamp(20px, 2.4vw, 28px); font-weight: 800; letter-spacing: -.025em; line-height: 1.15; }
 .trimhead > div { min-width: 0; }
 .editor { background: #1a1a1a; border-radius: 12px; padding: 20px; }
+.range { justify-content: center; margin: 0 20px 22px; }
+.range button { display: inline-flex; align-items: center; gap: 7px; }
+.range svg.i { width: 16px; height: 16px; }
 .ruler { position: relative; height: 20px; margin: 0 20px 18px; color: var(--dim); font-size: 12px; }
 .ruler span { position: absolute; padding-left: 5px; border-left: 1px solid #ffffff33; line-height: 14px; }
 .ruler em { position: absolute; right: 0; top: 18px; font-style: normal; }
