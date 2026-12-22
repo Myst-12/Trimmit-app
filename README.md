@@ -4,7 +4,7 @@ Save only the parts of songs you love and play them back to back. Spotify and Yo
 
 **Run:** double-click `Start Trimit.command`, or `npm start`, then open http://127.0.0.1:5178. Needs Node; nothing to install.
 **Test:** `npm test`
-**Deploy:** it's a static site. On Vercel, import the repo with no build command. For Spotify, add `https://your-domain/callback` as a Redirect URI in your Spotify app.
+**Deploy:** it's a static site. On Netlify or Vercel, import the repo with no build command (settings are in `netlify.toml` and `vercel.json`). For Spotify, add `https://your-domain/callback` as a Redirect URI in your Spotify app.
 
 **Spotify setup:** needs Premium. Create an app at https://developer.spotify.com/dashboard with the Redirect URI shown in Trimit, then paste its Client ID into Trimit. It stays in your browser; there is no client secret.
 

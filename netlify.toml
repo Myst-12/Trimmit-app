@@ -1,0 +1,9 @@
+[build]
+  command = ""
+  publish = "."
+
+# Spotify sends people back to /callback after login; the app handles it.
+[[redirects]]
+  from = "/callback"
+  to = "/index.html"
+  status = 200
