@@ -1,27 +1,16 @@
 // Plays one part of a song at a time: start point, end point, fades. Knows nothing about
 // Spotify or YouTube; a source gives it load / pause / resume / seek / setVolume / state.
 import { clamp, sleep } from './util.js';
+import { gainAt, mixOf, shape } from './transitions.js';
 
 const TICK = 50;
-const END_GUARD = 0.35; // stop just before the real end, so the source never auto-ends or shows an end screen
-
-export const endOf = (item, duration = item.song.duration) =>
-  Math.max(item.start + 0.2, duration ? Math.min(item.end, duration - END_GUARD) : item.end);
-
-// 0..1 loudness at a position inside the part.
-export function gainAt(item, pos, fade, duration) {
-  if (item.raw || !fade) return 1;
-  const end = endOf(item, duration);
-  const len = Math.min(fade, (end - item.start) / 2);
-  return Math.sin(clamp(Math.min((pos - item.start) / len, (end - pos) / len), 0, 1) * Math.PI / 2);
-}
-
 export class Engine extends EventTarget {
   item = null;
   mode = 'queue'; // or 'preview', while trimming
   playing = false; // what the user asked for
   loading = false;
   pos = 0;
+  #enter = null; // the transition that led into this part
   #ctl = null;
   #hold = null; // after a jump, ignore stale positions until the source catches up
   #mismatch = 0;
@@ -44,28 +33,36 @@ export class Engine extends EventTarget {
     this.source.setVolume(v);
   }
 
+  get span() { return shape(this.item, this.#enter, this.settings.fade); }
+
   // Position right now, for smooth drawing between ticks.
   now() {
     if (!this.item) return 0;
     if (!this.playing || this.loading || !this.#tickAt) return this.pos;
-    return Math.min(this.pos + Math.min(0.15, (performance.now() - this.#tickAt) / 1000), endOf(this.item));
+    return Math.min(this.pos + Math.min(0.15, (performance.now() - this.#tickAt) / 1000), this.span.end);
   }
 
-  async play(item, { at = item.start, mode = 'queue' } = {}) {
+  // enter: the transition from the part that just finished; leave it out when the user picked this one.
+  async play(item, { enter = null, at = shape(item, enter, this.settings.fade).start, mode = 'queue' } = {}) {
     this.source.activate?.();
     this.#ctl?.abort();
     const { signal } = (this.#ctl = new AbortController());
     this.#tickAt = 0;
+    this.#enter = enter;
     const wasAudible = this.playing && !this.loading;
     Object.assign(this, { item, mode, pos: at, playing: true, loading: true });
     this.#emit('change');
     try {
-      if (wasAudible && this.#vol > 0.02) {
+      if (enter) {
+        // The old song is past its end: stop it before the volume comes back up for the new one.
+        await this.source.pause();
+        await sleep((mixOf(enter).wait ?? 0) * 1000);
+      } else if (wasAudible && this.#vol > 0.02) {
         const from = this.#vol;
         for (let i = 4; i >= 0 && !signal.aborted; i--) { this.#setVolume((from * i) / 5); await sleep(35); }
       }
       if (signal.aborted) return;
-      this.#setVolume(this.settings.volume * gainAt(item, at, this.settings.fade));
+      this.#setVolume(this.settings.volume * gainAt(this.span, at));
       await this.source.load(item.song, at, signal);
     } catch (error) {
       if (signal.aborted) return;
@@ -108,7 +105,7 @@ export class Engine extends EventTarget {
 
   seek(pos) {
     if (!this.item) return;
-    this.pos = clamp(pos, this.item.start, endOf(this.item) - 0.1);
+    this.pos = clamp(pos, this.item.start, this.span.end - 0.1);
     this.#tickAt = 0;
     if (this.loading) return;
     this.#holdAt(this.pos);
@@ -163,10 +160,10 @@ export class Engine extends EventTarget {
       this.pos = s.position;
       this.#tickAt = performance.now();
     } else this.#tickAt = 0;
-    this.#setVolume(this.settings.volume * gainAt(this.item, this.pos, this.settings.fade));
+    this.#setVolume(this.settings.volume * gainAt(this.span, this.pos));
     this.#emit('tick');
 
-    if (this.playing && (s.ended || (!paused && this.pos >= endOf(this.item)))) {
+    if (this.playing && (s.ended || (!paused && this.pos >= this.span.end))) {
       if (this.mode === 'preview') this.finish();
       else this.#emit('ended');
     }

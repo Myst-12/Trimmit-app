@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fmt, parseTime } from '../js/util.js';
 import { Queue, shuffled } from '../js/queue.js';
-import { gainAt, endOf } from '../js/engine.js';
+import { MIXES, gainAt, shape } from '../js/transitions.js';
 
 globalThis.location ??= { origin: 'http://127.0.0.1:5178' };
 const { parseYouTube } = await import('../js/sources/youtube.js');
@@ -59,9 +59,28 @@ test('queue: shuffle plays everything once and never repeats across the loop', (
 
 test('fades', () => {
   const item = { start: 10, end: 20, song: { duration: 100 } };
-  assert.equal(gainAt(item, 10, 2), 0);
-  assert.equal(gainAt(item, 15, 2), 1);
-  assert.ok(gainAt(item, 19.9, 2) < 0.1);
-  assert.equal(gainAt(item, 10, 0), 1);
-  assert.ok(endOf({ start: 10, end: 100, song: { duration: 100 } }) < 100);
+  const s = shape(item, null, 2);
+  assert.equal(gainAt(s, 10), 0);
+  assert.equal(gainAt(s, 15), 1);
+  assert.ok(gainAt(s, 19.9) < 0.1);
+  assert.equal(gainAt(shape(item, null, 0), 10), 1);
+  assert.ok(shape({ start: 10, end: 100, song: { duration: 100 } }, null, 2).end < 100);
+});
+
+test('transitions', () => {
+  const song = { duration: 100 }, part = { start: 10, end: 20, song };
+  // Drop in: the next part starts at full volume, whatever the slider says.
+  assert.equal(gainAt(shape(part, 'drop', 4), 10), 1);
+  // Full part: every second of the part at full volume, fades outside it.
+  const s = shape({ ...part, mix: 'spill' }, 'spill', 2);
+  assert.deepEqual([s.start, s.end], [8, 23]);
+  assert.ok(gainAt(s, 10) === 1 && gainAt(s, 20) === 1 && gainAt(s, 8) === 0 && gainAt(s, 23) === 0);
+  // No room before the song starts or after it ends.
+  const edge = shape({ start: 0, end: 100, song, mix: 'spill' }, 'spill', 2);
+  assert.ok(edge.start === 0 && edge.end < 100 && gainAt(edge, 0) === 1);
+  // Every combination stays sane on a very short part.
+  for (const a of MIXES) for (const b of MIXES) {
+    const x = shape({ start: 5, end: 6, song, mix: b.id }, a.id, 8);
+    assert.ok(x.in + x.out <= x.end - x.start + 1e-9, `${a.id} ${b.id}`);
+  }
 });

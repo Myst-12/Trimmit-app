@@ -11,6 +11,7 @@ Save only the parts of songs you love and play them back to back. Spotify and Yo
 **Import and export:** import a YouTube playlist link (public or unlisted), a Spotify playlist you own, or a Trimit file. Songs come in full, ready to trim. Export saves a playlist as a `.trimit.json` file with links and times, no audio.
 
 - `js/transfer.js`: reads and writes those files.
+- `js/transitions.js`: the transitions you can put between songs. Add one to the list there and it shows up in the menu; it needs a matching `mix-` icon in `js/icons.js`.
 - `js/engine.js`: start/end points and fades. Doesn't know which service is playing.
 - `js/sources/`: one file per service, all with `find`, `load`, `pause`, `resume`, `seek`, `setVolume`, `state`.
 - `js/queue.js`: order, shuffle, repeat. `js/store.js`: playlists and where you left off, saved in this browser only.

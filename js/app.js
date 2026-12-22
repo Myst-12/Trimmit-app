@@ -1,6 +1,7 @@
 import { Store } from './store.js';
 import { Queue } from './queue.js';
-import { Engine, endOf } from './engine.js';
+import { Engine } from './engine.js';
+import { MIXES, mixOf } from './transitions.js';
 import { clamp, esc, fmt, parseTime, uid } from './util.js';
 import { icon } from './icons.js';
 import { SpotifySource, parseSpotify } from './sources/spotify.js';
@@ -148,10 +149,11 @@ class Section {
             <div class="prog num"><span class="t0">0:00</span><input type="range" class="seek" min="0" max="1000" value="0" aria-label="Position in this part"><span class="t1">0:00</span></div>
           </div>
           <div class="extra">
-            <label class="fade" title="How long each part fades in and out">Fade <input type="range" class="fadein" min="0" max="8" step="0.5"> <span class="fadev num"></span></label>
+            <label class="fade" title="How long the Fade transition lasts">Fade <input type="range" class="fadein" min="0" max="8" step="0.5"> <span class="fadev num"></span></label>
             ${btn('mute', 'volume', 'Mute')}<label title="Volume"><input type="range" class="vol" min="0" max="100" aria-label="Volume"></label>
           </div>
         </footer>
+        <div id="pop" popover></div>
         <dialog></dialog>
       </div>`;
 
@@ -173,6 +175,11 @@ class Section {
     el.addEventListener('change', (e) => this.changed(e), { signal });
     for (const type of ['dragstart', 'dragover', 'drop', 'dragend']) el.addEventListener(type, (e) => this.drag(e), { signal });
     el.addEventListener('pointerdown', (e) => this.trimDown(e), { signal });
+    // Pointing at a transition names it; moving away goes back to the chosen one.
+    for (const type of ['pointerover', 'focusin']) el.addEventListener(type, (e) => {
+      if (!e.target.closest('#pop.mixes')) return;
+      this.nameMix((e.target.closest('[data-mix]') ?? $('#pop [aria-pressed=true]')).dataset.mix);
+    }, { signal });
     document.addEventListener('keydown', (e) => this.key(e), { signal });
 
     $('.vol').value = this.store.settings.volume * 100;
@@ -291,7 +298,7 @@ class Section {
         </div>
         ${p.clips.length ? `
           <div class="cols"><span>#</span><span>Title</span><span>Part</span><span title="Length" style="display:grid;justify-items:end">${icon('clock')}</span><span></span></div>
-          <ol class="clips">${p.clips.map((c, i) => this.rowHtml(c, i)).join('')}</ol>`
+          <ol class="clips">${p.clips.map((c, i) => this.rowHtml(c, i) + (i < p.clips.length - 1 ? this.gapHtml(c) : '')).join('')}</ol>`
       : `<div class="empty"><h2>No parts yet</h2><p class="dim">Pick a song, mark the bit you love, and it lands here.</p><div class="pair"><button class="btn accent" data-act="add">${icon('search')} Find a song</button><button class="btn soft" data-act="import">${icon('import')} Import a playlist</button></div></div>`}
       </div>`;
     this.tint(p.clips[0]?.song.cover);
@@ -474,10 +481,90 @@ class Section {
       <button class="song" data-act="play-clip" aria-label="Play ${t}">${cover(c.song.cover)}<span class="cut"><b class="cut">${t}</b><span class="cut">${esc(c.song.artist)}</span></span></button>
       ${c.full ? `<button class="when cutme" data-act="edit" title="Pick the part you want">${icon('cut')} Trim</button>` : `<span class="when num">${range(c)}</span>`}
       <span class="len num">${c.end < UNKNOWN ? fmt(c.end - c.start) : '–'}</span>
-      <span class="acts">
-        <a class="icon" href="${esc(c.song.url)}" target="_blank" rel="noopener" aria-label="${this.text.open}" title="${this.text.open}">${icon('open')}</a>
-        ${btn('edit', 'edit', `Edit this part of ${c.song.title}`)}${btn('dup', 'copy', 'Add another part of this song')}${btn('del', 'trash', `Remove ${c.song.title}`)}
-      </span></li>`;
+      <button class="icon dots" data-act="row-menu" aria-haspopup="true" aria-label="Options for ${t}" title="Options">${icon('dots')}</button></li>`;
+  }
+
+  // Between two songs: how the one above hands over to the one below.
+  gapHtml(c) {
+    const m = mixOf(c.mix);
+    return `<li class="gap" data-id="${c.id}"><button data-act="mix-menu" aria-haspopup="true" aria-label="Transition: ${m.name}">${icon(`mix-${m.id}`)}<span>${m.name}</span>${icon('chev')}</button></li>`;
+  }
+
+  /* ----- small menus: song options, transitions ----- */
+
+  // Opens under the button, or above it when there's no room. Clicking the button again closes it.
+  openPop(el, html, kind) {
+    const pop = $('#pop');
+    if (this.popFor === el && performance.now() - this.popShut < 250) return;
+    pop.innerHTML = html;
+    pop.className = kind;
+    pop.dataset.id = el.closest('[data-id]').dataset.id;
+    pop.showPopover();
+    this.popFor = el;
+    el.classList.add('open');
+    pop.ontoggle = (e) => {
+      if (e.newState !== 'closed') return;
+      this.popShut = performance.now();
+      el.classList.remove('open');
+    };
+    $('.main').onscroll = () => pop.hidePopover();
+    const b = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    const up = b.bottom + h + 12 > innerHeight && b.top > h + 12;
+    pop.style.left = `${clamp(kind === 'mixes' ? b.left + b.width / 2 - w / 2 : b.right - w, 8, innerWidth - w - 8)}px`;
+    pop.style.top = `${up ? b.top - h - 6 : Math.min(b.bottom + 6, innerHeight - h - 8)}px`;
+    pop.style.transformOrigin = `${kind === 'mixes' ? 'center' : 'right'} ${up ? 'bottom' : 'top'}`;
+    pop.querySelector('[aria-pressed=true], a, button:not(:disabled)')?.focus({ focusVisible: false });
+  }
+
+  rowMenu(el, c) {
+    const { clips } = this.list, i = clips.indexOf(c);
+    const item = (act, ic, label, extra = '') => `<button data-act="${act}" ${extra}>${icon(ic)} ${label}</button>`;
+    this.openPop(el, `
+      ${item('edit', 'cut', c.full ? 'Trim this song' : 'Edit this part')}
+      ${item('dup', 'copy', 'Add another part of it')}
+      ${item('move', 'up', 'Move up', `data-d="-1" ${i ? '' : 'disabled'}`)}
+      ${item('move', 'down', 'Move down', `data-d="1" ${i < clips.length - 1 ? '' : 'disabled'}`)}
+      <a href="${esc(c.song.url)}" target="_blank" rel="noopener" data-act="opened">${icon('open')} ${this.text.open}</a>
+      ${item('del', 'trash', 'Remove from playlist', 'class="bad"')}`, 'options');
+  }
+
+  mixMenu(el, c) {
+    const now = mixOf(c.mix);
+    this.openPop(el, `
+      <div class="grid8" role="group" aria-label="Transition">${MIXES.map((m) => `<button data-act="mix" data-mix="${m.id}" aria-label="${m.name}: ${m.about}" aria-pressed="${m === now}">${icon(`mix-${m.id}`)}</button>`).join('')}</div>
+      <p><b></b><span class="dim"></span></p>
+      <div class="foot"><button class="btn" data-act="mix-hear">${icon('play')} Hear it</button><button class="btn soft" data-act="mix-all">Use everywhere</button></div>`, 'mixes');
+    this.nameMix(now.id);
+  }
+
+  nameMix(id) {
+    const m = mixOf(id), [name, about] = root.querySelectorAll('#pop p > *');
+    if (name) { name.textContent = m.name; about.textContent = m.about; }
+  }
+
+  setMix(clips, id) {
+    for (const c of clips) if (id === MIXES[0].id) delete c.mix; else c.mix = id;
+    this.store.save();
+    const m = mixOf(id);
+    for (const c of clips) {
+      const b = root.querySelector(`.gap[data-id="${c.id}"] button`);
+      if (!b) continue;
+      b.innerHTML = `${icon(`mix-${m.id}`)}<span>${m.name}</span>${icon('chev')}`;
+      b.ariaLabel = `Transition: ${m.name}`;
+    }
+    root.querySelectorAll('#pop [data-mix]').forEach((b) => { b.ariaPressed = b.dataset.mix === id; });
+    this.nameMix(id);
+  }
+
+  // Play the last moments of a part, then on into the one below it, even when shuffling.
+  hearMix(clip) {
+    const { clips } = this.list, below = clips[clips.indexOf(clip) + 1];
+    const end = Math.min(clip.end, clip.song.duration || clip.end);
+    if (end >= UNKNOWN) return toast('Play this song once first, so Trimit knows how long it is.');
+    this.queue.start(this.list.id, clips.map((c) => c.id), clip.id, this.store.settings.shuffle);
+    this.hearing = { from: clip.id, to: below.id };
+    const { spill, out } = mixOf(clip.mix);
+    this.engine.play(clip, { at: Math.max(clip.start, end - 3 - (spill ? 0 : out ?? this.store.settings.fade)) });
   }
 
   renderAdd() {
@@ -649,14 +736,18 @@ class Section {
     else if (clips.length) this.playClip(id, this.store.settings.shuffle ? clips[Math.floor(Math.random() * clips.length)].id : undefined);
   }
 
-  playId(id) {
+  playId(id, enter = null) {
     const clip = this.store.playlist(this.queue.playlistId)?.clips.find((c) => c.id === id);
-    if (clip) this.engine.play(clip);
+    if (clip) this.engine.play(clip, { enter });
   }
 
   step(auto = false) {
-    const id = this.queue.next({ ...this.store.settings, auto });
-    if (id) this.playId(id); else this.engine.finish();
+    const done = this.engine.item, hear = this.hearing;
+    this.hearing = null;
+    let id;
+    if (auto && hear?.from === done.id && this.queue.order.includes(hear.to)) id = this.queue.current = hear.to;
+    else id = this.queue.next({ ...this.store.settings, auto });
+    if (id) this.playId(id, auto ? mixOf(done.mix).id : null); else this.engine.finish();
   }
 
   failed({ error, item }) {
@@ -805,8 +896,9 @@ class Section {
     const el = e.target.closest('[data-act]');
     if (!el || el.disabled) return;
     const { store, engine, view } = this;
-    const id = el.closest('.row-clip')?.dataset.id;
+    const id = el.closest('.row-clip, .gap, #pop')?.dataset.id;
     const clip = id && this.list.clips.find((c) => c.id === id);
+    if (el.closest('#pop.options')) $('#pop').hidePopover();
     const acts = {
       switch: () => { location.hash = ''; },
       logout: () => { auth.logout(); showSetup(); },
@@ -857,6 +949,12 @@ class Section {
       edit: () => this.openTrim(clip.song, { clip }),
       dup: () => this.openTrim(clip.song, { at: Math.min(clip.end, Math.max(0, (clip.song.duration || Infinity) - 5)) }),
       del: () => this.removeClip(id),
+      move: () => this.moveClip(id, this.list.clips.indexOf(clip) + Number(el.dataset.d)),
+      'row-menu': () => this.rowMenu(el, clip),
+      'mix-menu': () => this.mixMenu(el, clip),
+      mix: () => this.setMix([clip], el.dataset.mix),
+      'mix-all': () => { this.setMix(this.list.clips, mixOf(clip.mix).id); toast(`${mixOf(clip.mix).name} is now between every song here`); },
+      'mix-hear': () => this.hearMix(clip),
       pick: () => { const s = this.found.songs[el.dataset.i]; this.openTrim(s, { at: this.found.at }); },
       nudge: () => this.setTrim(el.dataset.h, view[el.dataset.h] + Number(el.dataset.d), { seek: true }),
       jump: () => this.jump(Number(el.dataset.d)),
@@ -933,7 +1031,7 @@ class Section {
     if (end - start < 1) return void (err.textContent = 'The end has to be at least a second after the start.');
     if (v.song.duration && end > v.song.duration + 1) return void (err.textContent = `This song is only ${fmt(v.song.duration)} long.`);
     const listId = v.clip ? v.listId : f.list.value;
-    this.store.putClip(listId, { id: v.clip?.id ?? uid(), song: v.song, start, end });
+    this.store.putClip(listId, { id: v.clip?.id ?? uid(), song: v.song, start, end, ...(v.clip?.mix && { mix: v.clip.mix }) });
     this.syncQueue(listId);
     if (e.submitter?.name === 'more') {
       this.renderLists();
@@ -1021,7 +1119,7 @@ class Section {
   }
 
   drag(e) {
-    const row = e.target.closest?.('.row-clip');
+    const row = e.target.closest?.('.row-clip') ?? e.target.closest?.('.gap')?.previousElementSibling;
     const clear = () => root.querySelectorAll('.before, .after').forEach((r) => r.classList.remove('before', 'after'));
     if (e.type === 'dragstart' && row) {
       this.dragging = row.dataset.id;

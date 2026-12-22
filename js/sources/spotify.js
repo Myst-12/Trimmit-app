@@ -214,7 +214,7 @@ export class SpotifySource {
     if (!signal.aborted) throw new Error("Spotify didn't start this song. Press play to try again.");
   }
 
-  pause() { this.#player?.pause(); }
+  pause() { return this.#player?.pause(); }
   resume() { this.#player?.resume(); }
   seek(sec) {
     this.#jump = { to: sec, at: performance.now() };

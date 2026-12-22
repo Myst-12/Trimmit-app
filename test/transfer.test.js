@@ -6,7 +6,7 @@ import { parseYouTubeList } from '../js/sources/youtube.js';
 const song = { id: 'aqz-KE-bpKQ', title: 'T', artist: 'A', duration: 0, cover: 'https://i.ytimg.com/x.jpg', url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ' };
 
 test('a playlist survives export and import', () => {
-  const p = { name: 'Mine', clips: [{ id: '1', song, start: 5, end: 9.5 }, fullClip(song)] };
+  const p = { name: 'Mine', clips: [{ id: '1', song, start: 5, end: 9.5, mix: 'drop' }, fullClip(song)] };
   const back = fromFile('youtube', toFile('youtube', p));
   assert.equal(back.name, 'Mine');
   assert.deepEqual(back.clips.map(({ id, ...c }) => c), p.clips.map(({ id, ...c }) => c));
