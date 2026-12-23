@@ -435,3 +435,16 @@ textarea.field { font-family: inherit; color: inherit; }
 .others button:active { transform: scale(.96); }
 @media (hover: hover) { .others button:hover { background: #ffffff30; } .gname:not(:focus):hover { background: #ffffff14; } }
 .others[hidden] { display: none; }
+
+/* one song's own volume and fades */
+.sound { width: 272px; }
+.sound > p { padding: 10px 10px 4px; }
+.dial { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 8px 10px; font-weight: 600; }
+.dial .num { color: var(--dim); font-size: 13px; }
+.dial input, .dial p { grid-column: 1 / -1; }
+.dial p { font-size: 13px; font-weight: 400; }
+.dial p button { color: var(--text); font-weight: 700; text-decoration: underline; }
+.sound .foot { display: flex; gap: 8px; padding: 8px 8px 0; } .sound .foot:last-child { padding-bottom: 8px; }
+.by { display: flex; gap: 8px; min-width: 0; }
+.own { flex: none; font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 99px; background: #ffffff1a; }
+.own:empty { display: none; }

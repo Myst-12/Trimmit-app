@@ -2,7 +2,7 @@ import { Store } from './store.js';
 import { Queue } from './queue.js';
 import { Engine } from './engine.js';
 import { MAX_NAMES, canListen, defaultLang, languages, listen, splitNames } from './names.js';
-import { MIXES, mixOf } from './transitions.js';
+import { MAX_FADE, MIXES, mixOf, ownSound } from './transitions.js';
 import { clamp, esc, fmt, parseTime, uid } from './util.js';
 import { icon } from './icons.js';
 import { SpotifySource, parseSpotify } from './sources/spotify.js';
@@ -483,7 +483,7 @@ class Section {
     const t = esc(c.song.title);
     return `<li class="row-clip" draggable="true" data-id="${c.id}">
       <span class="idx num" title="Drag to reorder"><span class="n">${i + 1}</span><span class="eq"><i></i><i></i><i></i></span>${icon('grip')}</span>
-      <button class="song" data-act="play-clip" aria-label="Play ${t}">${cover(c.song.cover)}<span class="cut"><b class="cut">${t}</b><span class="cut">${esc(c.song.artist)}</span></span></button>
+      <button class="song" data-act="play-clip" aria-label="Play ${t}">${cover(c.song.cover)}<span class="cut"><b class="cut">${t}</b><span class="by"><span class="cut">${esc(c.song.artist)}</span><span class="own num">${ownLabel(c)}</span></span></span></button>
       ${c.full ? `<button class="when cutme" data-act="edit" title="Pick the part you want">${icon('cut')} Trim</button>` : `<span class="when num">${range(c)}</span>`}
       <span class="len num">${c.end < UNKNOWN ? fmt(c.end - c.start) : '–'}</span>
       <button class="icon dots" data-act="row-menu" aria-haspopup="true" aria-label="Options for ${t}" title="Options">${icon('dots')}</button></li>`;
@@ -518,7 +518,7 @@ class Section {
     pop.style.left = `${clamp(kind === 'mixes' ? b.left + b.width / 2 - w / 2 : b.right - w, 8, innerWidth - w - 8)}px`;
     pop.style.top = `${up ? b.top - h - 6 : Math.min(b.bottom + 6, innerHeight - h - 8)}px`;
     pop.style.transformOrigin = `${kind === 'mixes' ? 'center' : 'right'} ${up ? 'bottom' : 'top'}`;
-    pop.querySelector('[aria-pressed=true], a, button:not(:disabled)')?.focus({ focusVisible: false });
+    pop.querySelector('[aria-pressed=true], a, input, button:not(:disabled)')?.focus({ focusVisible: false });
   }
 
   rowMenu(el, c) {
@@ -526,11 +526,66 @@ class Section {
     const item = (act, ic, label, extra = '') => `<button data-act="${act}" ${extra}>${icon(ic)} ${label}</button>`;
     this.openPop(el, `
       ${item('edit', 'cut', c.full ? 'Trim this song' : 'Edit this part')}
+      ${item('sound', 'sliders', 'Volume and fades')}
       ${item('dup', 'copy', 'Add another part of it')}
       ${item('move', 'up', 'Move up', `data-d="-1" ${i ? '' : 'disabled'}`)}
       ${item('move', 'down', 'Move down', `data-d="1" ${i < clips.length - 1 ? '' : 'disabled'}`)}
       <a href="${esc(c.song.url)}" target="_blank" rel="noopener" data-act="opened">${icon('open')} ${this.text.open}</a>
       ${item('del', 'trash', 'Remove from playlist', 'class="bad"')}`, 'options');
+  }
+
+  // One song's own volume and fades. A transition with fixed fades beats them, so say so and offer a way out.
+  soundMenu(el, c) {
+    const { clips } = this.list, above = clips[clips.indexOf(c) - 1];
+    const slider = (key, label, max, step, value) => `
+      <label class="dial"><span>${label}</span><output class="num"></output><input type="range" data-own="${key}" min="0" max="${max}" step="${step}" value="${value}"></label>`;
+    const fade = (key, label, from, side) => {
+      const m = mixOf(from?.mix), set = m[side];
+      return set === null ? slider(key, label, MAX_FADE, 0.5, c[key] ?? this.store.settings.fade)
+        : `<div class="dial"><span>${label}</span><span class="num">${secs(set)}</span><p class="dim">Set by ${m.name} ${side === 'in' ? 'before' : 'after'} this song. <button data-act="own-fade" data-from="${from.id}">Use my own</button></p></div>`;
+    };
+    this.openPop(el, `
+      <p class="cut"><b>${esc(c.song.title)}</b></p>
+      ${slider('vol', 'Volume', 100, 5, Math.round((c.vol ?? 1) * 100))}
+      ${fade('fin', 'Fade in', above, 'in')}
+      ${fade('fout', 'Fade out', c, 'out')}
+      <div class="foot"><button class="btn" data-act="hear-song" data-end="">${icon('play')} Hear start</button><button class="btn" data-act="hear-song" data-end="1">${icon('play')} Hear end</button></div>
+      <div class="foot"><button class="btn soft" data-act="sound-all">Use on every song</button><button class="btn soft" data-act="sound-reset">Reset</button></div>`, 'sound');
+    this.paintSound(c);
+  }
+
+  paintSound(c) {
+    root.querySelectorAll('#pop [data-own]').forEach((el) => {
+      const key = el.dataset.own, vol = key === 'vol';
+      el.previousElementSibling.textContent = vol ? `${el.value}%` : `${secs(Number(el.value))}${c[key] === undefined ? ' (same as player)' : ''}`;
+      fill(el);
+    });
+    this.labelSound([c]);
+  }
+
+  labelSound(clips) {
+    for (const c of clips) {
+      const own = root.querySelector(`.row-clip[data-id="${c.id}"] .own`);
+      if (own) own.textContent = ownLabel(c);
+    }
+  }
+
+  setSound(clips, sound) {
+    for (const c of clips) {
+      for (const key of ['vol', 'fin', 'fout']) delete c[key];
+      Object.assign(c, sound);
+    }
+    this.store.save();
+    this.labelSound(clips);
+  }
+
+  // Play the first or last moments of a song, the way it will sound in the playlist.
+  hearSong(clip, atEnd) {
+    if (atEnd) return this.hearMix(clip);
+    const { clips } = this.list, above = clips[clips.indexOf(clip) - 1];
+    this.hearing = null;
+    this.queue.start(this.list.id, clips.map((c) => c.id), clip.id, this.store.settings.shuffle);
+    this.engine.play(clip, { enter: above ? mixOf(above.mix).id : null });
   }
 
   mixMenu(el, c) {
@@ -567,9 +622,9 @@ class Section {
     const end = Math.min(clip.end, clip.song.duration || clip.end);
     if (end >= UNKNOWN) return toast('Play this song once first, so Trimit knows how long it is.');
     this.queue.start(this.list.id, clips.map((c) => c.id), clip.id, this.store.settings.shuffle);
-    this.hearing = { from: clip.id, to: below.id };
+    this.hearing = below && { from: clip.id, to: below.id };
     const { spill, out } = mixOf(clip.mix);
-    this.engine.play(clip, { at: Math.max(clip.start, end - 3 - (spill ? 0 : out ?? this.store.settings.fade)) });
+    this.engine.play(clip, { at: Math.max(clip.start, end - 3 - (spill ? 0 : out ?? clip.fout ?? this.store.settings.fade)) });
   }
 
   // Search takes one song, or several names with commas between them.
@@ -912,6 +967,7 @@ class Section {
     const { store, engine, view } = this;
     const id = el.closest('.row-clip, .gap, #pop')?.dataset.id;
     const clip = id && this.list.clips.find((c) => c.id === id);
+    const opener = this.popFor;
     if (el.closest('#pop.options')) $('#pop').hidePopover();
     const acts = {
       switch: () => { location.hash = ''; },
@@ -978,6 +1034,19 @@ class Section {
       move: () => this.moveClip(id, this.list.clips.indexOf(clip) + Number(el.dataset.d)),
       'row-menu': () => this.rowMenu(el, clip),
       'mix-menu': () => this.mixMenu(el, clip),
+      sound: () => { this.popFor = null; this.soundMenu(opener, clip); },
+      'hear-song': () => this.hearSong(clip, !!el.dataset.end),
+      'own-fade': () => {
+        this.setMix([this.list.clips.find((c) => c.id === el.dataset.from)], MIXES[0].id);
+        this.popFor = null;
+        this.soundMenu(opener, clip);
+      },
+      'sound-all': () => {
+        const { clips } = this.list, before = clips.map((c) => [c, ownSound(c)]);
+        this.setSound(clips, ownSound(clip));
+        toast('Every song here now has this volume and these fades', { label: 'Undo', run: () => before.forEach(([c, sound]) => this.setSound([c], sound)) });
+      },
+      'sound-reset': () => { this.setSound([clip], {}); this.popFor = null; this.soundMenu(opener, clip); },
       mix: () => this.setMix([clip], el.dataset.mix),
       'mix-all': () => { this.setMix(this.list.clips, mixOf(clip.mix).id); toast(`${mixOf(clip.mix).name} is now between every song here`); },
       'mix-hear': () => this.hearMix(clip),
@@ -995,7 +1064,7 @@ class Section {
       't-end': () => { if (this.markable()) this.setTrim('end', engine.now(), { push: true }); },
       't-preview': () => {
         if (engine.playing && !engine.item.raw) return engine.pause();
-        engine.play({ id: 'preview', song: view.song, start: view.start, end: view.end }, { mode: 'preview' });
+        engine.play({ id: 'preview', song: view.song, start: view.start, end: view.end, ...ownSound(view.clip) }, { mode: 'preview' });
       },
     };
     acts[el.dataset.act]?.();
@@ -1242,7 +1311,7 @@ class Section {
     if (end - start < 1) return void (err.textContent = 'The end has to be at least a second after the start.');
     if (v.song.duration && end > v.song.duration + 1) return void (err.textContent = `This song is only ${fmt(v.song.duration)} long.`);
     const listId = v.clip ? v.listId : f.list.value;
-    this.store.putClip(listId, { id: v.clip?.id ?? uid(), song: v.song, start, end, ...(v.clip?.mix && { mix: v.clip.mix }) });
+    this.store.putClip(listId, { id: v.clip?.id ?? uid(), song: v.song, start, end, ...(v.clip?.mix && { mix: v.clip.mix }), ...ownSound(v.clip) });
     this.syncQueue(listId);
     if (e.submitter?.name === 'more') {
       this.renderLists();
@@ -1262,7 +1331,13 @@ class Section {
 
   input(e) {
     const el = e.target, s = this.store.settings;
-    if (el.matches('.vol')) { s.volume = el.value / 100; fill(el); }
+    if (el.dataset.own) {
+      const clip = this.list.clips.find((c) => c.id === $('#pop').dataset.id), key = el.dataset.own;
+      if (key !== 'vol') clip[key] = Number(el.value);
+      else if (el.value === '100') delete clip.vol;
+      else clip.vol = el.value / 100;
+      this.paintSound(clip);
+    } else if (el.matches('.vol')) { s.volume = el.value / 100; fill(el); }
     else if (el.matches('.fadein')) { s.fade = Number(el.value); this.paint(); }
     else if (el.matches('.seek')) {
       this.seeking = true;
@@ -1291,7 +1366,7 @@ class Section {
         .catch((err) => { const n = $('.note'); if (n) { n.textContent = err.message; n.classList.add('err'); } });
     } else if (el.matches('.gname')) this.renameOne(el.closest('.group'), el.value);
     else if (el.id === 'lang') { this.store.settings.lang = el.value; this.store.save(); this.mic?.stop(); }
-    else if (el.matches('.vol, .fadein')) this.store.save();
+    else if (el.matches('.vol, .fadein, [data-own]')) this.store.save();
     else if (el.matches('.seek')) {
       this.seeking = false;
       const { item } = this.engine;
@@ -1417,6 +1492,9 @@ const count = (p) => `${p.clips.length} ${p.clips.some((c) => c.full) ? 'song' :
 function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 const drawn = new WeakMap();
 function setHtml(el, html, force = false) { if (force || drawn.get(el) !== html) { el.innerHTML = html; drawn.set(el, html); } }
+const secs = (n) => (n ? `${n}s` : 'none');
+// What a song changed from the player's own settings, for its row.
+const ownLabel = ({ vol, fin, fout }) => [vol !== undefined && `${Math.round(vol * 100)}%`, fin !== undefined && `in ${secs(fin)}`, fout !== undefined && `out ${secs(fout)}`].filter(Boolean).join(' · ');
 function fill(el) { el.style.setProperty('--v', `${((el.value - el.min) / (el.max - el.min)) * 100}%`); }
 
 // Average cover colour, darkened. Spotify allows reading its covers; YouTube doesn't, so those get a colour from the link.

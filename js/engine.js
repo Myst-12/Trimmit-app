@@ -33,6 +33,8 @@ export class Engine extends EventTarget {
     this.source.setVolume(v);
   }
 
+  #loudness(pos) { return this.settings.volume * (this.item.vol ?? 1) * gainAt(this.span, pos); }
+
   get span() { return shape(this.item, this.#enter, this.settings.fade); }
 
   // Position right now, for smooth drawing between ticks.
@@ -62,7 +64,7 @@ export class Engine extends EventTarget {
         for (let i = 4; i >= 0 && !signal.aborted; i--) { this.#setVolume((from * i) / 5); await sleep(35); }
       }
       if (signal.aborted) return;
-      this.#setVolume(this.settings.volume * gainAt(this.span, at));
+      this.#setVolume(this.#loudness(at));
       await this.source.load(item.song, at, signal);
     } catch (error) {
       if (signal.aborted) return;
@@ -160,7 +162,7 @@ export class Engine extends EventTarget {
       this.pos = s.position;
       this.#tickAt = performance.now();
     } else this.#tickAt = 0;
-    this.#setVolume(this.settings.volume * gainAt(this.span, this.pos));
+    this.#setVolume(this.#loudness(this.pos));
     this.#emit('tick');
 
     if (this.playing && (s.ended || (!paused && this.pos >= this.span.end))) {

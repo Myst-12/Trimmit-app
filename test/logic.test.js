@@ -67,6 +67,15 @@ test('fades', () => {
   assert.ok(shape({ start: 10, end: 100, song: { duration: 100 } }, null, 2).end < 100);
 });
 
+test("a song's own fades beat the slider, and fixed transitions beat both", () => {
+  const part = { start: 10, end: 30, song: { duration: 100 }, fin: 1, fout: 6 };
+  const fades = (mix, enter) => { const s = shape({ ...part, mix }, enter, 2); return [s.in, s.out]; };
+  assert.deepEqual(fades(), [1, 6]);
+  assert.deepEqual(fades('cut', 'rise'), [5, 0]);
+  assert.equal(shape({ ...part, fin: 0 }, null, 2).in, 0);
+  assert.equal(shape({ ...part, fin: undefined }, null, 2).in, 2);
+});
+
 test('transitions', () => {
   const song = { duration: 100 }, part = { start: 10, end: 20, song };
   // Drop in: the next part starts at full volume, whatever the slider says.

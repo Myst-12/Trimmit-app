@@ -1,12 +1,12 @@
 // Playlists in and out as a file, for backup, sharing, or moving to another browser.
 import { uid } from './util.js';
-import { MIXES } from './transitions.js';
+import { MIXES, ownSound } from './transitions.js';
 
 export const UNKNOWN = 86400; // end of a full song whose length we don't know yet
 export const fullClip = (song) => ({ id: uid(), song, start: 0, end: song.duration || UNKNOWN, full: true });
 
 export function toFile(source, playlist) {
-  const clips = playlist.clips.map(({ song, start, end, full, mix }) => ({ song, start, end, ...(full && { full }), ...(mix && { mix }) }));
+  const clips = playlist.clips.map(({ song, start, end, full, mix, ...rest }) => ({ song, start, end, ...(full && { full }), ...(mix && { mix }), ...ownSound(rest) }));
   return JSON.stringify({ app: 'trimit', version: 1, source, name: playlist.name, clips }, null, 2);
 }
 
@@ -27,7 +27,7 @@ export function fromFile(source, text) {
     const s = c?.song, start = Number(c?.start), end = Number(c?.end);
     if (!rule.id.test(s?.id ?? '') || !(start >= 0) || !(end > start) || end > UNKNOWN) return [];
     const song = { id: s.id, title: str(s.title), artist: str(s.artist), duration: Number(s.duration) || 0, url: rule.url(s.id), cover: /^https:\/\//.test(s.cover) ? str(s.cover) : '' };
-    return [{ id: uid(), song, start, end, ...(c.full === true && { full: true }), ...(MIXES.some((m) => m.id === c.mix) && { mix: c.mix }) }];
+    return [{ id: uid(), song, start, end, ...(c.full === true && { full: true }), ...(MIXES.some((m) => m.id === c.mix) && { mix: c.mix }), ...ownSound(c) }];
   });
   if (!clips.length) throw new Error('That file has no songs Trimit can read.');
   return { name: str(d.name).trim().slice(0, 80) || 'Imported playlist', clips };

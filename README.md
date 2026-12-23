@@ -10,6 +10,8 @@ Save only the parts of songs you love and play them back to back. Spotify and Yo
 
 **Several songs at once:** Search > Several songs. Type names with a comma between each, or press the mic and say "comma" (Spotify only; Chrome's speech service does the listening). On YouTube, paste links with commas.
 
+**Each song's sound:** a song's ⋯ menu > Volume and fades sets its own volume, fade in and fade out. Its volume is a share of the main volume, so turn loud songs down to match quiet ones.
+
 **Import and export:** import a YouTube playlist link (public or unlisted), a Spotify playlist you own, or a Trimit file. Songs come in full, ready to trim. Export saves a playlist as a `.trimit.json` file with links and times, no audio.
 
 - `js/transfer.js`: reads and writes those files.

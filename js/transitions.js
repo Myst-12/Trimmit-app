@@ -1,8 +1,10 @@
+export const MAX_FADE = 8; // seconds
+
 // How one song hands over to the next. Only one song ever plays at a time, so these shape
-// the end of one and the start of the other. Times are in seconds; null means "use the Fade slider".
+// the end of one and the start of the other. Times are in seconds; null means "use the song's own fade, or the Fade slider".
 //   out / in: fades   wait: silence between   spill: put the fades outside the chosen part
 export const MIXES = [
-  { id: 'fade', name: 'Fade', about: 'Follows the Fade slider', out: null, in: null },
+  { id: 'fade', name: 'Fade', about: "Uses each song's own fades, or the Fade slider", out: null, in: null },
   { id: 'quick', name: 'Quick fade', about: 'A short dip, barely noticeable', out: 0.6, in: 0.4 },
   { id: 'cut', name: 'Hard cut', about: 'Straight into the next song', out: 0, in: 0 },
   { id: 'slow', name: 'Slow fade', about: 'Long and gentle, for calm songs', out: 6, in: 4 },
@@ -12,6 +14,12 @@ export const MIXES = [
   { id: 'spill', name: 'Full part', about: 'Fades outside your part, so all of it plays at full volume', out: 3, in: 2, spill: true },
 ];
 export const mixOf = (id) => MIXES.find((m) => m.id === id) ?? MIXES[0];
+
+// A song's own sound, kept on its clip. Missing means "same as the player".
+//   vol: 0..1, on top of the main volume   fin / fout: fade in and out, in seconds
+const OWN = { vol: 1, fin: MAX_FADE, fout: MAX_FADE };
+export const ownSound = (clip) => Object.fromEntries(Object.entries(OWN)
+  .filter(([k, max]) => typeof clip?.[k] === 'number' && clip[k] >= 0 && clip[k] <= max).map(([k]) => [k, clip[k]]));
 
 const END_GUARD = 0.35; // stop just before the real end, so the source never auto-ends or shows an end screen
 
@@ -23,7 +31,7 @@ export function shape(item, enter, fade, duration = item.song.duration) {
   const a = mixOf(enter), b = mixOf(item.mix);
   const lead = a.spill ? Math.min(a.in, item.start) : 0;
   const tail = b.spill ? Math.max(0, Math.min(b.out, last - end)) : 0;
-  let fadeIn = a.spill ? lead : a.in ?? fade, fadeOut = b.spill ? tail : b.out ?? fade;
+  let fadeIn = a.spill ? lead : a.in ?? item.fin ?? fade, fadeOut = b.spill ? tail : b.out ?? item.fout ?? fade;
   // A part shorter than its fades: shrink them to fit.
   const fit = Math.min(1, (end - item.start + lead + tail) / (fadeIn + fadeOut || 1));
   return { start: item.start - lead, end: end + tail, in: fadeIn * fit, out: fadeOut * fit };

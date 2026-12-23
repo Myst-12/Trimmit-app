@@ -27,6 +27,21 @@ test('engine: plays only the part, fades to silence, then reports the end once',
   assert.equal(f.s.paused, true);
 });
 
+test("engine: a song's own volume scales the main one, live", async (t) => {
+  const f = new Fake(), e = new Engine(f, { volume: 0.8, fade: 0 });
+  t.after(() => { e.destroy(); clearInterval(f.timer); });
+  const c = { ...clip('x', 30, 60), vol: 0.5 };
+  e.play(c);
+  await wait(250);
+  assert.ok(Math.abs(f.vol - 0.4) < 0.01, `vol ${f.vol}`);
+  c.vol = 0.25;
+  await wait(150);
+  assert.ok(Math.abs(f.vol - 0.2) < 0.01, `vol ${f.vol}`);
+  e.play(clip('y', 5, 40));
+  await wait(400);
+  assert.ok(Math.abs(f.vol - 0.8) < 0.01, `vol ${f.vol}`);
+});
+
 test('engine: fast skipping keeps only the last choice; pause while loading sticks', async (t) => {
   const f = new Fake(), e = new Engine(f, { volume: 1, fade: 0 });
   t.after(() => { e.destroy(); clearInterval(f.timer); });
